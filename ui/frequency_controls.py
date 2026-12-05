@@ -14,7 +14,7 @@ class RelativeDial(QDial):
 
     def __init__(self):
         super().__init__()
-        self.setFixedSize(44, 44)
+        self.setFixedSize(48, 48)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setCursor(Qt.CursorShape.SizeVerCursor)
         self._palette = theme.CLASSIC

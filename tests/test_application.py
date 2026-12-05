@@ -935,6 +935,32 @@ class ApplicationTest(unittest.TestCase):
         QTest.mouseRelease(slider, Qt.MouseButton.LeftButton, pos=handle - QPoint(0, 12))
         self.wait(lambda: transport.state.settings.bands[0].gain_db > before_drag / 2)
 
+    def test_wide_equalizer_centers_the_default_bank_and_fits_seven_bands(self):
+        import student_dsp
+
+        self.start(student_dsp, with_window=True)
+        window = self.window
+        self.wait(window.add_band.isEnabled)
+        window.palette_actions["retro_crt"].trigger()
+        window.resize(1920, 1080)
+        QApplication.processEvents()
+
+        strip = window.fader_strip
+        master = window.gains["master"]
+        left = strip.mapTo(window, QPoint()).x()
+        right = master.mapTo(window, QPoint(master.width(), 0)).x()
+        self.assertLessEqual(abs(left + right - window.width()), 2)
+        self.assertEqual(window.eq_controls.width(), right - left)
+        self.assertLess(window.faders[0].width(), 400)
+
+        window.resize(960, 720)
+        QApplication.processEvents()
+        self.assertEqual(strip.horizontalScrollBar().maximum(), 0)
+        window.resize(1920, 1080)
+        window._apply_bands(window._bands + tuple(BandSettings(0, hz, 1) for hz in (80, 480, 2800, 7800)))
+        self.wait(window.faders[-1].isVisible)
+        self.assertEqual(strip.horizontalScrollBar().maximum(), 0)
+
     def test_looped_audition_wraps_and_keeps_both_spectra(self):
         fake = FakeDSP("eq", "spectrum", "music_spectrum")
         sf.write(self.path, np.tile(self.dry, (3, 1)), 48_000, subtype="FLOAT")

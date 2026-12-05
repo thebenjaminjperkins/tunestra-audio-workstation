@@ -161,13 +161,15 @@ class FilterFader(Gain):
     interaction_finished = Signal()
     SHORT_TYPES = {"butter_lowpass": "Butter. LP", "butter_highpass": "Butter. HP",
                    "fir_lowpass": "FIR LP", "fir_highpass": "FIR HP"}
+    MAX_WIDTH = 344
 
     def __init__(self, name, band_index):
         super().__init__(name, "", -12, 12, 0, band_index)
         self.adjusts_gain = True
         self._parameter = None
-        self.body.setContentsMargins(8, 8, 8, 8)
-        self.body.setSpacing(5)
+        self.setMaximumWidth(self.MAX_WIDTH)
+        self.body.setContentsMargins(8, 9, 8, 9)
+        self.body.setSpacing(7)
         for widget in (self.title, self.subtitle, self.slider, self.spin):
             self.body.removeWidget(widget)
 
@@ -193,25 +195,30 @@ class FilterFader(Gain):
 
         controls = QHBoxLayout()
         controls.setSpacing(10)
-        controls.addStretch(1)
-        fader = QVBoxLayout()
-        fader.setSpacing(3)
-        fader.setAlignment(Qt.AlignmentFlag.AlignTop)
+        gain_area = QWidget()
+        fader = QVBoxLayout(gain_area)
+        fader.setContentsMargins(0, 0, 0, 0)
+        fader.setSpacing(4)
         rail = QHBoxLayout()
         rail.setSpacing(0)
-        self.slider.setFixedHeight(102)
+        self.slider.setFixedSize(34, 108)
         self.slider.setToolTip("Drag or scroll to adjust gain. Double-click to reset.")
         self.slider.sliderReleased.connect(self.interaction_finished)
-        scale = QVBoxLayout()
-        scale.setContentsMargins(0, 5, 1, 5)
+        scale = QWidget()
+        scale.setFixedWidth(24)
+        marks = QVBoxLayout(scale)
+        marks.setContentsMargins(0, 5, 1, 5)
         for index, value in enumerate(("+12", "0", "−12")):
             if index:
-                scale.addStretch()
+                marks.addStretch()
             marker = label(value, "muted")
             marker.setAlignment(Qt.AlignmentFlag.AlignRight)
-            scale.addWidget(marker)
-        rail.addLayout(scale)
+            marks.addWidget(marker)
+        rail.addStretch()
+        rail.addWidget(scale)
         rail.addWidget(self.slider)
+        rail.addSpacing(scale.width())
+        rail.addStretch()
         fader.addLayout(rail)
         self.spin.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
         self.spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -221,10 +228,11 @@ class FilterFader(Gain):
         fader.addWidget(self.spin, alignment=Qt.AlignmentFlag.AlignHCenter)
         fader.addWidget(self.gain_missing, alignment=Qt.AlignmentFlag.AlignHCenter)
         self.gain_missing.hide()
-        controls.addLayout(fader)
+        fader.addStretch()
+        controls.addWidget(gain_area, 1)
 
         specs_area = QWidget()
-        specs_area.setMaximumWidth(176)
+        specs_area.setMaximumWidth(185)
         specs = QVBoxLayout(specs_area)
         specs.setContentsMargins(0, 0, 0, 0)
         specs.setSpacing(5)
@@ -249,7 +257,6 @@ class FilterFader(Gain):
         specs.addWidget(self.parameter_row)
         specs.addStretch()
         controls.addWidget(specs_area, 2)
-        controls.addStretch(1)
         self.body.addLayout(controls)
         self.body.addStretch()
         self.kind.hide()
