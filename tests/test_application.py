@@ -22,7 +22,7 @@ from audio.system_audio import LiveCapture
 from audio.transport import Transport
 from contracts import BandSettings, DSPProcessingError, EqualizerSettings
 from dsp_adapter import Backend
-from tests.fakes import FakeDSP, FakeOutput, FakeSystemAudio
+from tests.fakes import FakeDSP, FakeMicrophone, FakeOutput, FakeSystemAudio
 from ui.window import MainWindow
 from ui.presets import MUSIC_PRESETS, PresetStore
 from ui import theme
@@ -51,7 +51,7 @@ class ApplicationTest(unittest.TestCase):
             sleep(0.005)
 
     def start(self, fake=None, *, with_window=False, with_device=True, with_system_audio=False,
-              system_audio_fails=False, discover_backend=False, preset_settings=None):
+              system_audio_fails=False, discover_backend=False, preset_settings=None, with_microphone=False):
         def output(info, device, pipe):
             stream = FakeOutput(info, device, pipe)
             self.outputs.append(stream)
@@ -61,6 +61,8 @@ class ApplicationTest(unittest.TestCase):
         backend = None if discover_backend else Backend(fake)
         self.transport = Transport(backend, stream_factory=output, system_audio=self.system_audio,
                                    device_provider=lambda: ((4, "Test Stereo"),) if with_device else (),
+                                   input_provider=lambda: ((7, "Built-in mic"), (8, "USB mic")) if with_microphone else (),
+                                   microphone_factory=FakeMicrophone,
                                    prefer_system_audio=with_window)
         self.addCleanup(self._shutdown)
         if with_window:
@@ -206,6 +208,65 @@ class ApplicationTest(unittest.TestCase):
         self.wait(lambda: transport.state.live_app is None and transport.state.mode == "Stopped")
         self.assertIsNone(source.routed_app)
         self.assertTrue(self.outputs[-1].closed)
+
+    def test_microphone_analyzes_without_output_and_monitors_only_when_selected(self):
+        transport = self.start(FakeDSP("eq", "spectrum"), with_window=True,
+                               with_system_audio=True, with_microphone=True)
+        window = self.window
+        self.wait(lambda: window.live_app_picker.count() > 1)
+        window.live_app_picker.setCurrentText("Spotify")
+        window.source.setCurrentText("Microphone")
+        self.wait(window.microphone_controls.isVisible)
+        self.assertFalse(window.live_controls.isVisible())
+        self.assertEqual(window.microphone_input.currentData(), 7)
+        self.assertEqual(window.play.text(), "Start Capture")
+        self.assertFalse(window.microphone_monitor.isChecked())
+        source = transport.source
+        self.assertFalse(source.running)
+        self.assertTrue(self.system_audio.sources[0].closed)
+
+        window.play.click()
+        self.wait(lambda: transport.state.mode == "Playing")
+        samples = np.full((BLOCK_FRAMES, 1), 0.25)
+        source.blocks.extend([samples] * 7)
+        self.wait(lambda: window.spectrum.result is not None)
+        self.assertIsNotNone(window.spectrum.result.output)
+        self.assertEqual(self.outputs, [])
+
+        window.output.setCurrentIndex(window.output.findData(4))
+        window.microphone_monitor.click()
+        self.wait(lambda: transport.state.mode == "Buffering")
+        source.blocks.extend([samples] * 5)
+        self.wait(lambda: transport.state.mode == "Playing" and len(self.outputs) == 1)
+        self.assertEqual(self.outputs[0].device, 4)
+        self.assertTrue((self.pump(BLOCK_FRAMES) == 0.125).all())
+        window.microphone_input.setCurrentText("USB mic")
+        self.wait(lambda: transport.state.input_device == 8 and window.play.text() == "Start Capture")
+        self.assertTrue(source.closed)
+        self.assertTrue(self.outputs[0].closed)
+        self.assertFalse(transport.source.running)
+        self.assertFalse(window.microphone_monitor.isChecked())
+        usb = transport.source
+        window.source.setCurrentText("System audio")
+        self.wait(lambda: transport.state.system_live and window.live_controls.isVisible())
+        self.assertTrue(usb.closed)
+
+    def test_microphone_output_failure_falls_back_to_capture_only(self):
+        transport = self.start(FakeDSP("eq", "spectrum"), with_window=True, with_microphone=True)
+        self.window.source.setCurrentText("Microphone")
+        self.wait(self.window.microphone_controls.isVisible)
+        self.window.microphone_monitor.click()
+        self.wait(lambda: transport.state.monitor)
+        with patch.object(transport, "stream_factory", side_effect=RuntimeError("Output unsupported")):
+            self.window.play.click()
+            self.wait(lambda: transport.state.mode == "Buffering")
+            transport.source.blocks.extend([np.full((BLOCK_FRAMES, 1), 0.25)] * 7)
+            self.wait(lambda: self.window.spectrum.result is not None and not transport.state.monitor)
+        self.assertTrue(transport.source.running)
+        self.assertIn("Output unsupported", self.window.backend.full_text)
+        self.assertFalse(self.window.microphone_monitor.isChecked())
+        self.window.stop.click()
+        self.wait(lambda: transport.state.mode == "Stopped" and not transport.source.running)
 
     def test_pipewire_routes_and_restores_only_selected_application_streams(self):
         target = "dsp_equalizer_capture_test"

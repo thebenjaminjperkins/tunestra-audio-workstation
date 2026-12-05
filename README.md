@@ -34,6 +34,14 @@ System audio uses a Linux PipeWire session with its PulseAudio compatibility ser
 
 Pause, Stop, switching sources, and closing DSP Equalizer also restore routes the app moved. The picker lists apps with playback streams visible to PipeWire’s PulseAudio service. For manual routing, send audio to **DSP Equalizer Capture** in the desktop mixer and press **Play** with no app selected in the picker. Capture runs in stereo at 48 kHz. [System-audio backend](audio/system_audio.py)
 
+## Analyze a microphone
+
+1. Choose **Microphone** under **Source** and select an available **Input**.
+2. Click **Start Capture**. The EQ and visualizers use the microphone signal at the input device's default sample rate.
+3. To hear the microphone, choose an **Output** and enable **Monitor through output**. Monitoring starts off each time you select a microphone. Use headphones when monitoring.
+
+**Pause Capture** and **Stop** release the microphone. Selecting a different input stops the current capture until you click **Start Capture** again. If the output cannot monitor the signal, the visualizers continue receiving microphone audio.
+
 ## Configure and inspect the EQ
 
 The equalizer starts with a 250 Hz low shelf (**Bass**), a 1 kHz bell (**Mid**), and a 4 kHz high shelf (**Treble**). Drag the gain fader or either frequency dial, or hover and scroll to adjust it. The frequency dials set the value and decade multiplier. You can also type an exact value into the **Hz** readout. The current filter type determines which extra control appears (**Q**, **Order**, or **Taps**). Gain is available for bells and shelves. Click **+ Band** to design and add a filter, up to seven total. Click **Details** for the full settings and plots of the filter’s response, poles, and zeros.

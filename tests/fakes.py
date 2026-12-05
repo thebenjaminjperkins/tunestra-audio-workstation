@@ -1,4 +1,5 @@
 """Predetermined data and a manually clocked output device for application tests."""
+from collections import deque
 from dataclasses import replace
 from threading import get_ident
 
@@ -178,6 +179,32 @@ class FakeSystemAudio:
         source = FakeLiveSource(self.output_factory)
         self.sources.append(source)
         return source
+
+
+class FakeMicrophone:
+    def __init__(self, device):
+        self.info = SourceInfo(None, 48_000, 1, None, f"Mic {device}")
+        self.running = False
+        self.closed = False
+        self.blocks = deque()
+
+    def start(self):
+        assert not self.closed and not self.running
+        self.running = True
+
+    def read(self, _frames):
+        assert self.running and not self.closed
+        samples = self.blocks.popleft() if self.blocks else np.empty((0, 1), dtype=np.float64)
+        samples.setflags(write=False)
+        return samples
+
+    def stop(self):
+        self.running = False
+        self.blocks.clear()
+
+    def close(self):
+        self.stop()
+        self.closed = True
 
 
 class FakeLiveSource:

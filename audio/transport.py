@@ -10,9 +10,10 @@ import numpy as np
 from audio.analysis import AnalysisWorker
 from audio.audition import LevelMatcher
 from audio.export import ExportJob, ExportRequest
+from audio.microphone import MicrophoneSource, list_inputs
 from audio.sources import FileSource, SourceInfo, TestSignalSource
 from audio.streams import (
-    BLOCK_FRAMES, QUEUE_BLOCKS, AudioBlock, PlaybackPipe, Stamp, list_devices, open_output,
+    BLOCK_FRAMES, QUEUE_BLOCKS, AudioBlock, Consumed, PlaybackPipe, Stamp, list_devices, open_output,
 )
 from audio.system_audio import IO_TIMEOUT, PipeWireSystemAudio
 from contracts import (
@@ -44,6 +45,10 @@ class State:
     live_device: str | None = None
     live_apps: tuple[tuple[str, str], ...] = ()
     live_app: str | None = None
+    microphone: bool = False
+    input_devices: tuple[tuple[int, str], ...] = ()
+    input_device: int | None = None
+    monitor: bool = False
     loop: tuple[int, int] | None = None
     audition_original: bool = False
     match_audition: bool = False
@@ -54,6 +59,10 @@ class State:
         return self.info is not None and self.info.live
 
     @property
+    def system_live(self) -> bool:
+        return self.live and not self.microphone
+
+    @property
     def running(self) -> bool:
         return self.mode in ("Playing", "Buffering")
 
@@ -61,11 +70,13 @@ class State:
 class Transport:
     def __init__(self, backend=None, *, source_factory=FileSource,
                  stream_factory=open_output, device_provider=list_devices, system_audio=None,
-                 prefer_system_audio=False):
+                 prefer_system_audio=False, input_provider=list_inputs, microphone_factory=MicrophoneSource):
         self.backend = backend
         self.source_factory = source_factory
         self.stream_factory = stream_factory
         self.device_provider = device_provider
+        self.input_provider = input_provider
+        self.microphone_factory = microphone_factory
         self.system_audio = PipeWireSystemAudio() if system_audio is None else system_audio
         self.state = State()
         self.commands = SimpleQueue()
@@ -209,7 +220,7 @@ class Transport:
         self.engine = None
         try:
             self._reposition(frame, snapshot=None, mode=mode)
-            if self.state.live:
+            if self.state.system_live:
                 self._disconnect_app()
         except Exception as cleanup:
             self._publish(mode=mode, snapshot=None, message=f"{exc} · Cleanup: {cleanup}", error=True)
@@ -237,10 +248,10 @@ class Transport:
             self._publish(message=f"Could not open file: {exc}", error=True)
             return
         self._last_file = replacement.info.path
-        self._replace_source(replacement, live_outputs=(), live_device=None)
+        self._replace_source(replacement)
 
     def _cmd_system_audio(self):
-        if self.state.live or self.state.system_audio_reason:
+        if self.state.system_live or self.state.system_audio_reason:
             return
         self._cmd_pause()
         try:
@@ -253,7 +264,7 @@ class Transport:
         self._cmd_live_apps()
 
     def _cmd_live_apps(self):
-        if self.state.live and not self.state.running:
+        if self.state.system_live and not self.state.running:
             try:
                 apps = self.source.applications()
             except OSError as exc:
@@ -262,7 +273,7 @@ class Transport:
                 self._publish(live_apps=apps)
 
     def _cmd_connect_app(self, app):
-        if not self.state.live or app not in dict(self.state.live_apps):
+        if not self.state.system_live or app not in dict(self.state.live_apps):
             return
         if self.state.running:
             self._reposition(0, mode="Paused")
@@ -279,8 +290,40 @@ class Transport:
         self._publish(live_app=None)
 
     def _cmd_disconnect_app(self):
-        if self.state.live:
+        if self.state.system_live:
             self._cmd_stop()
+
+    def _cmd_microphone(self):
+        try:
+            devices = self.input_provider()
+            if not devices:
+                raise OSError("No microphone input found.")
+            device = devices[0][0]
+            replacement = self.microphone_factory(device)
+        except Exception as exc:
+            self._publish(message=f"Could not select microphone. {exc}", error=True)
+            return
+        self._replace_source(replacement, microphone=True, input_devices=devices, input_device=device)
+
+    def _cmd_input_device(self, device):
+        state = self.state
+        if not state.microphone or device == state.input_device or device not in dict(state.input_devices):
+            return
+        try:
+            replacement = self.microphone_factory(device)
+        except Exception as exc:
+            self._publish(message=f"Could not select microphone. {exc}", error=True)
+            return
+        self._replace_source(replacement, microphone=True, input_devices=state.input_devices, input_device=device)
+
+    def _cmd_microphone_monitor(self, enabled):
+        state = self.state
+        if state.microphone and state.monitor != enabled:
+            if state.running:
+                self._reposition(0, mode="Paused", monitor=enabled, error=False, message="")
+                self._start()
+            else:
+                self._publish(monitor=enabled, error=False, message="")
 
     def _cmd_file_source(self):
         if not self.state.live and (self.state.info is None or self.state.info.path is not None):
@@ -288,20 +331,24 @@ class Transport:
         if self._last_file is not None:
             self._cmd_load(self._last_file)
         else:
-            self._replace_source(None, live_outputs=(), live_device=None)
+            self._replace_source(None)
 
     def _cmd_test_signal(self, kind):
         replacement = TestSignalSource(kind)
-        self._replace_source(replacement, live_outputs=(), live_device=None)
+        self._replace_source(replacement)
 
-    def _replace_source(self, replacement, **values):
+    def _replace_source(self, replacement, *, live_outputs=(), live_device=None,
+                        microphone=False, input_devices=(), input_device=None):
         old, self.source = self.source, replacement
         self.engine = None
         try:
             self._reposition(0, info=replacement.info if replacement else None,
                              mode="Stopped" if replacement else "Empty", snapshot=None,
                              audible_revision=0, error=False, message="", loop=None,
-                             audition_original=False, live_apps=(), live_app=None, **values)
+                             audition_original=False, live_apps=(), live_app=None,
+                             live_outputs=live_outputs, live_device=live_device,
+                             microphone=microphone, input_devices=input_devices, input_device=input_device,
+                             monitor=False)
         finally:
             if old is not None:
                 old.close()
@@ -309,7 +356,14 @@ class Transport:
             self._create_engine()
 
     def _cmd_device(self, device):
-        if self.state.live or device == self.state.device:
+        if self.state.system_live or device == self.state.device:
+            return
+        if self.state.microphone:
+            if self.state.running and self.state.monitor:
+                self._reposition(0, device=device, mode="Paused", error=False, message="")
+                self._start()
+            else:
+                self._publish(device=device, error=False, message="")
             return
         frame = self._audible_position()
         playing = self.state.mode == "Playing"
@@ -319,7 +373,7 @@ class Transport:
             self._start()
 
     def _cmd_live_device(self, device):
-        if not self.state.live or device == self.state.live_device:
+        if not self.state.system_live or device == self.state.live_device:
             return
         if device not in {name for name, _ in self.state.live_outputs}:
             raise OSError("Choose an available system-audio playback device.")
@@ -364,7 +418,7 @@ class Transport:
         if self.state.live:
             self.source.start()
             self._live_deadline = monotonic() + IO_TIMEOUT
-            self._publish(mode="Buffering")
+            self._publish(mode="Playing" if self.state.microphone and not self.state.monitor else "Buffering")
             return
         self._produce()
         if self.stream is None:
@@ -375,10 +429,21 @@ class Transport:
     def _buffer_live(self):
         self._produce()
         if len(self.pipe.queue) >= QUEUE_BLOCKS:
-            self.stream = self.source.open_output(self.state.live_device, self.pipe)
-            self.stream.start()
+            if self.state.microphone:
+                try:
+                    self.stream = self.stream_factory(self.state.info, self.state.device, self.pipe)
+                    self.stream.start()
+                except Exception as exc:
+                    self._close_stream()
+                    self._publish(mode="Playing", monitor=False, message=f"Monitoring unavailable. {exc}", error=True)
+                    return
+            else:
+                self.stream = self.source.open_output(self.state.live_device, self.pipe)
+                self.stream.start()
             self._publish(mode="Playing")
         elif monotonic() >= self._live_deadline:
+            if self.state.microphone:
+                raise OSError("No samples arrived from the microphone. Check the input device and retry.")
             raise OSError(f"No live audio arrived. Route a playing app to {self.state.info.name}.")
 
     def _cmd_pause(self):
@@ -386,7 +451,8 @@ class Transport:
             return
         if self.state.live:
             self._reposition(0, mode="Paused")
-            self._disconnect_app()
+            if self.state.system_live:
+                self._disconnect_app()
             return
         self.stream.stop()
         self._drain(drained=True)
@@ -398,7 +464,7 @@ class Transport:
         if self.source is not None:
             self._reposition(self.state.loop[0] if self.state.loop else 0,
                              mode="Stopped", message="", error=False)
-            if self.state.live:
+            if self.state.system_live:
                 self._disconnect_app()
 
     def _cmd_seek(self, frame):
@@ -608,7 +674,18 @@ class Transport:
                     and inspection.revision == state.snapshot.revision):
                 raise DSPProcessingError(inspection.error)
         if self.state.live:
+            if self.state.microphone and not self.state.monitor:
+                self._produce()
+                while self.pipe.queue:
+                    block = self.pipe.queue.popleft()
+                    self.pipe.consumed.append(Consumed(block, 0, len(block.output), monotonic()))
+                self._drain()
+                return
             if self.pipe.underrun or not self.stream.active:
+                if self.state.microphone:
+                    self._cmd_microphone_monitor(False)
+                    self._publish(message="Monitoring stopped. Capture continues without output.", error=True)
+                    return
                 raise OSError(getattr(self.stream, "error", "")
                               or "System audio output stopped. Check the device and press Play to retry.")
             self._produce()

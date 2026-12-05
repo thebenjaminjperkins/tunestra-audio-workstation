@@ -141,7 +141,8 @@ class MainWindow(QMainWindow):
         self.theme_button.setMenu(theme_menu)
         self.source = QComboBox()
         self.source.setAccessibleName("Audio source")
-        self.source.addItems(["File", "System audio", "Sine sweep", "Pink noise"])
+        self.source.setToolTip("Choose an audio source for the equalizer.")
+        self.source.addItems(["File", "System audio", "Sine sweep", "Pink noise", "Microphone"])
         self.source.currentIndexChanged.connect(self._choose_source)
         self.output = QComboBox()
         self.output.setAccessibleName("Output device")
@@ -163,6 +164,9 @@ class MainWindow(QMainWindow):
         self.live_controls = self._live_route_controls()
         actions.addWidget(self.live_controls)
         self.live_controls.hide()
+        self.microphone_controls = self._microphone_controls()
+        actions.addWidget(self.microphone_controls)
+        self.microphone_controls.hide()
         self.source_details = QWidget()
         details = QHBoxLayout(self.source_details)
         details.setContentsMargins(0, 0, 0, 0)
@@ -294,11 +298,14 @@ class MainWindow(QMainWindow):
         return controls
 
     def _update_play_actions(self, state):
-        app_selected = state.live and self.live_app_picker.currentData() is not None
-        self.connect_app.setEnabled(state.live and (state.live_app is not None or app_selected))
+        app_selected = state.system_live and self.live_app_picker.currentData() is not None
+        self.connect_app.setEnabled(state.system_live and (state.live_app is not None or app_selected))
         self.play.setEnabled(state.info is not None and (state.running or not app_selected))
-        self.play.setToolTip("Use Connect and Play to route the selected app."
-                             if app_selected and not state.running else "Play or pause (Ctrl+Space)")
+        if state.microphone:
+            self.play.setToolTip("Start or pause microphone capture (Ctrl+Space).")
+        else:
+            self.play.setToolTip("Use Connect and Play to route the selected app."
+                                 if app_selected and not state.running else "Play or pause (Ctrl+Space)")
 
     def _connect_or_disconnect(self):
         self._flush_settings()
@@ -308,15 +315,13 @@ class MainWindow(QMainWindow):
             self.transport.send("connect_app", self.live_app_picker.currentData())
 
     def _sync_live_route(self, state, old):
-        if (old is not None and (state.live, state.running, state.live_app, state.live_apps)
-                == (old.live, old.running, old.live_app, old.live_apps)):
+        if (old is not None and (state.system_live, state.running, state.live_app, state.live_apps)
+                == (old.system_live, old.running, old.live_app, old.live_apps)):
             return
-        self.live_controls.setVisible(state.live)
-        self.source_details.setVisible(not state.live)
-        self._fit_source_controls(state.live)
-        if not state.live:
+        self.live_controls.setVisible(state.system_live)
+        if not state.system_live:
             return
-        if old is None or not old.live or state.live_apps != old.live_apps:
+        if old is None or not old.system_live or state.live_apps != old.live_apps:
             previous = self.live_app_picker.currentData()
             with QSignalBlocker(self.live_app_picker):
                 self.live_app_picker.clear()
@@ -337,6 +342,43 @@ class MainWindow(QMainWindow):
             self.route_hint.set_full_text("Start playback in an app, then click Refresh.")
         else:
             self.route_hint.set_full_text("Select an app to connect.")
+
+    def _microphone_controls(self):
+        controls = QWidget()
+        row = QHBoxLayout(controls)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.microphone_input = QComboBox()
+        self.microphone_input.setAccessibleName("Microphone input device")
+        self.microphone_input.setMinimumWidth(185)
+        self.microphone_input.setMaximumWidth(300)
+        self.microphone_input.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.microphone_input.currentIndexChanged.connect(
+            lambda index: self.transport.send("input_device", self.microphone_input.itemData(index))
+        )
+        self.microphone_monitor = QCheckBox("Monitor through output")
+        self.microphone_monitor.setToolTip("Hear the captured signal on the selected output. Use headphones.")
+        self.microphone_monitor.toggled.connect(lambda checked: self.transport.send("microphone_monitor", checked))
+        row.addWidget(label("Input", "muted"))
+        row.addWidget(self.microphone_input)
+        row.addWidget(self.microphone_monitor)
+        row.addStretch()
+        return controls
+
+    def _sync_microphone(self, state, old):
+        if old is None or state.microphone != old.microphone:
+            self.microphone_controls.setVisible(state.microphone)
+        if not state.microphone:
+            return
+        if (old is None or state.input_devices != old.input_devices or state.input_device != old.input_device
+                or (state.error and (not old.error or state.message != old.message))):
+            with QSignalBlocker(self.microphone_input):
+                self.microphone_input.clear()
+                for index, name in state.input_devices:
+                    self.microphone_input.addItem(name, index)
+                self.microphone_input.setCurrentIndex(self.microphone_input.findData(state.input_device))
+        if old is None or not old.microphone or state.monitor != old.monitor or state.error:
+            with QSignalBlocker(self.microphone_monitor):
+                self.microphone_monitor.setChecked(state.monitor)
 
     def _transport_row(self):
         panel = Panel()
@@ -576,12 +618,14 @@ class MainWindow(QMainWindow):
             self._flush_settings()
             if index < 2:
                 self.transport.send("system_audio" if index == 1 else "file_source")
+            elif index == 4:
+                self.transport.send("microphone")
             else:
                 self.transport.send("test_signal", "sweep" if index == 2 else "pink")
 
     def _choose_device(self, index):
         if index >= 0:
-            command = "live_device" if self.transport.state.live else "device"
+            command = "live_device" if self.transport.state.system_live else "device"
             self.transport.send(command, self.output.itemData(index))
 
     def _choose_mode(self, index):
@@ -967,6 +1011,10 @@ class MainWindow(QMainWindow):
         info = state.info
         caps = state.capabilities
         self._sync_live_route(state, old)
+        self._sync_microphone(state, old)
+        if old is None or old.live != state.live:
+            self.source_details.setVisible(not state.live)
+            self._fit_source_controls(state.live)
         if old is None or info != old.info:
             file_source = info is None or info.path is not None
             self.open.setVisible(file_source)
@@ -975,8 +1023,10 @@ class MainWindow(QMainWindow):
             self.loop_markers = (0, info.frames) if info and not info.live else (0, 0)
             self._show_loop_time(info)
             if info:
-                if info.live:
+                if state.system_live:
                     self.filename.set_full_text(info.name, f"Route a playing app to {info.name}.")
+                elif state.microphone:
+                    self.filename.set_full_text(info.name)
                 elif info.path is not None:
                     self.filename.set_full_text(info.path.name, str(info.path))
                 else:
@@ -995,9 +1045,8 @@ class MainWindow(QMainWindow):
             item = self.source.model().item(1)
             item.setEnabled(not state.system_audio_reason)
             item.setToolTip(state.system_audio_reason or "Capture selected apps through PipeWire.")
-            self.source.setToolTip(item.toolTip())
-        if old is None or info != old.info or state.error:
-            index = 1 if state.live else 0
+        if old is None or info != old.info or state.microphone != old.microphone or state.error:
+            index = 4 if state.microphone else 1 if state.system_live else 0
             if info and not info.live and info.path is None:
                 index = 2 if info.name == "Sine sweep" else 3
             with QSignalBlocker(self.source):
@@ -1034,7 +1083,10 @@ class MainWindow(QMainWindow):
                 or state.processed != old.processed):
             self.spectrum.capabilities(caps, state.processed)
         playing = state.running
-        self.play.setText("Pause" if playing else "Play")
+        if state.microphone:
+            self.play.setText("Pause Capture" if playing else "Start Capture")
+        else:
+            self.play.setText("Pause" if playing else "Play")
         self._update_play_actions(state)
         self.stop.setEnabled(info is not None)
         self.seek.setVisible(not state.live)
@@ -1179,7 +1231,7 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _output_choices(state):
-        if state.live:
+        if state.system_live:
             return state.live_outputs, state.live_device
         return ((None, "System default"), *state.devices), state.device
 
