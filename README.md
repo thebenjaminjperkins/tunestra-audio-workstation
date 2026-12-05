@@ -36,7 +36,7 @@ Pause, Stop, switching sources, and closing DSP Equalizer also restore routes th
 
 ## Configure and inspect the EQ
 
-The equalizer starts with a 250 Hz low shelf, a 1 kHz bell, and a 4 kHz high shelf. Click **+ Band** to add a bell, up to seven filters. The slider and readout on each card adjust gain for bells and shelves or cutoff frequency for the other filter types. Click **Details…** on a card to edit its type, frequency, Q, order, or taps, and inspect that filter's magnitude, phase, group delay, poles, zeros, and coefficients.
+The equalizer starts with a 250 Hz low shelf, a 1 kHz bell, and a 4 kHz high shelf. Click **+ Band** to open **Add Filter**, choose the type and frequency, and click **Add filter**. You can design up to seven filters. The slider and readout on each card adjust gain for bells and shelves or frequency for the other types. Click **Details…** to edit a filter and inspect its magnitude, phase, group delay, poles, zeros, and coefficients.
 
 The slider cards, sidebar, and filter analysis list bands from lowest to highest frequency. A cutoff slider stays in place while you drag it. Its card moves into order when you release it, and an open details window follows the same filter. In **Filter Analysis**, **Reset zoom** restores the full frequency range for the response and phase or group-delay plots.
 

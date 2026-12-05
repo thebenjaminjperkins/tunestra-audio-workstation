@@ -11,9 +11,10 @@ from PySide6.QtWidgets import (
 )
 
 from audio.transport import Transport
-from contracts import BandSettings, GAIN_FILTERS, MAX_BANDS
+from contracts import GAIN_FILTERS, MAX_BANDS
 from ui import theme
-from ui.filter_views import FilterSettings, FilterSidebar
+from ui.filter_design import FilterDesigner, FilterSettings
+from ui.filter_views import FilterSidebar
 from ui.plots import FilterPanel, SpectrumPanel
 from ui.presets import BUILT_IN_PRESETS, PresetStore
 from ui.widgets import ElidedLabel, FilterFader, Gain, Panel, label, ordered_filters, save_path
@@ -41,6 +42,7 @@ class MainWindow(QMainWindow):
         self._band_edit_token = 0
         self._filter_key = None
         self.band_windows = {}
+        self.filter_designer = None
         self.preset_store = PresetStore(preset_settings)
         self.peak_clipped = False
 
@@ -321,7 +323,7 @@ class MainWindow(QMainWindow):
         self.edit_bands.setToolTip("Open the full band table in Filter Analysis.")
         self.edit_bands.clicked.connect(self._open_band_editor)
         self.add_band = QPushButton("+ Band")
-        self.add_band.setToolTip(f"Add a bell filter, up to {MAX_BANDS} filters.")
+        self.add_band.setToolTip(f"Design a filter and add it to the equalizer, up to {MAX_BANDS}.")
         self.add_band.clicked.connect(self._add_band)
         self.eq_hint = ElidedLabel("")
         self.eq_hint.setProperty("muted", True)
@@ -647,14 +649,25 @@ class MainWindow(QMainWindow):
         self._update_filters(state, adjustable)
 
     def _add_band(self):
+        if len(self._bands) >= MAX_BANDS:
+            return
+        if self.filter_designer is None:
+            state = self.transport.state
+            rate = state.info.sample_rate if state.info else 48_000
+            designer = FilterDesigner(self, rate, latency_locked=state.running and not state.settings.bypass)
+            designer.filter_added.connect(self._accept_new_band)
+            designer.finished.connect(self._close_filter_designer)
+            self.filter_designer = designer
+        self.filter_designer.show()
+        self.filter_designer.raise_()
+        self.filter_designer.activateWindow()
+
+    def _accept_new_band(self, band):
         if len(self._bands) < MAX_BANDS:
-            info = self.transport.state.info
-            rate = info.sample_rate if info else 48_000
-            frequencies = {band.frequency_hz for band in self._bands}
-            choices = [hz for hz in (80, 500, 2500, 8000, 12000, 16000, 2000)
-                       if hz < rate / 2 and hz not in frequencies]
-            band = BandSettings(0, choices[0] if choices else rate / 4, 1)
             self._apply_bands(self._bands + (band,))
+
+    def _close_filter_designer(self, *_):
+        self.filter_designer = None
 
     def _remove_band(self, index):
         if index < len(self._bands):
@@ -811,6 +824,11 @@ class MainWindow(QMainWindow):
 
         adjustable = state.processed and (not playing or "live_updates" in caps)
         self._update_filters(state, adjustable)
+        if self.filter_designer is not None:
+            rate = info.sample_rate if info else 48_000
+            self.filter_designer.fields.set_context(
+                rate, adjustable and len(self._bands) < MAX_BANDS, playing and not state.settings.bypass,
+            )
         self.gains["master"].setEnabled(adjustable)
         fir = any(band.enabled and band.kind.startswith("fir_") for _, band in state.settings.named_bands())
         self.bypass.setEnabled(adjustable and not (fir and playing))

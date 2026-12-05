@@ -1,5 +1,5 @@
 """Edit the ordered band list and inspect the active and selected responses."""
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QHBoxLayout, QHeaderView, QPushButton,
     QSpinBox, QTableWidget, QVBoxLayout, QWidget,
@@ -11,6 +11,7 @@ from contracts import (
     MAX_BANDS, Q_FILTERS, validate_bands,
 )
 from ui import theme
+from ui.filter_design import FilterDesigner
 from ui.widgets import fit_response_y, label, ordered_filters
 
 
@@ -26,6 +27,7 @@ class BandEditor(QWidget):
         self.combined = graph.plot(pen=pg.mkPen(theme.CYAN, width=2), name="Combined EQ")
         self.band_key = None
         self.row_sources = []
+        self.filter_designer = None
         self.dirty = False
         self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(
@@ -67,6 +69,8 @@ class BandEditor(QWidget):
 
     def sync(self, settings, rate):
         self.rate = rate
+        if self.filter_designer is not None:
+            self.filter_designer.fields.set_context(rate, True, False)
         key = (settings.bands is None, settings.named_bands())
         if key != self.band_key:
             self.band_key = key
@@ -144,12 +148,26 @@ class BandEditor(QWidget):
         return control
 
     def _add_band(self):
+        if self.table.rowCount() >= MAX_BANDS:
+            return
+        if self.filter_designer is None:
+            designer = FilterDesigner(self, self.rate)
+            designer.setWindowModality(Qt.WindowModality.WindowModal)
+            designer.filter_added.connect(self._add_designed_band)
+            designer.finished.connect(self._close_filter_designer)
+            self.filter_designer = designer
+        self.filter_designer.show()
+        self.filter_designer.raise_()
+
+    def _add_designed_band(self, band):
         if self.table.rowCount() < MAX_BANDS:
-            self._append(BandSettings(0, min(1000, self.rate / 4), 1),
-                         max(self.row_sources, default=-1) + 1)
+            self._append(band, max(self.row_sources, default=-1) + 1)
             self.table.selectRow(self.table.rowCount() - 1)
             self._edited()
         self.add.setEnabled(self.table.rowCount() < MAX_BANDS)
+
+    def _close_filter_designer(self, *_):
+        self.filter_designer = None
 
     def _remove_band(self, button):
         row = next(index for index in range(self.table.rowCount())

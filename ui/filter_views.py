@@ -1,14 +1,13 @@
 """Quick and detailed filter views backed by the current engine snapshot."""
-from dataclasses import replace
 from math import log10
 
 import pyqtgraph as pg
-from PySide6.QtCore import QSignalBlocker, Signal
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QHBoxLayout, QPushButton, QSpinBox, QWidget,
+    QHBoxLayout, QPushButton, QWidget,
 )
 
-from contracts import FILTER_TYPES, GAIN_FILTERS, MAX_BANDS, Q_FILTERS
+from contracts import FILTER_TYPES, GAIN_FILTERS, MAX_BANDS
 from ui import theme
 from ui.plots import frequency_range, plot
 from ui.widgets import ElidedLabel, Panel, frequency_text, label
@@ -94,105 +93,3 @@ class FilterSidebar(Panel):
         else:
             positive = analysis.frequencies_hz > 0
             self.curve.setData(analysis.frequencies_hz[positive], analysis.eq_magnitude_db[positive])
-
-
-class FilterSettings(Panel):
-    apply_band = Signal(object)
-    remove_band = Signal()
-
-    def __init__(self):
-        super().__init__()
-        self.band = None
-        self.latency_locked = False
-        self.kind = QComboBox()
-        for name, caption in FILTER_TYPES.items():
-            self.kind.addItem(caption, name)
-        self.frequency = self._decimal(0.01, 384_000, 2, " Hz")
-        self.gain = self._decimal(-12, 12, 1, " dB")
-        self.q = self._decimal(0.25, 12, 2)
-        self.order = QSpinBox()
-        self.order.setRange(1, 8)
-        self.taps = QSpinBox()
-        self.taps.setRange(15, 129)
-        self.taps.setSingleStep(2)
-        self.enabled = QCheckBox("Enabled")
-        self.apply = QPushButton("Apply filter")
-        self.remove = QPushButton("Remove")
-        self.apply.clicked.connect(self._apply)
-        self.remove.clicked.connect(self.remove_band)
-        self.kind.currentIndexChanged.connect(self._update_fields)
-        self.fields = {}
-        row = QHBoxLayout()
-        for text, field in (("Type", self.kind), ("Frequency", self.frequency),
-                            ("Gain", self.gain), ("Q", self.q),
-                            ("Order", self.order), ("Taps", self.taps)):
-            caption = label(text, "muted")
-            field.setAccessibleName(text)
-            self.fields[field] = caption
-            row.addWidget(caption)
-            row.addWidget(field)
-        row.addWidget(self.enabled)
-        row.addStretch()
-        row.addWidget(self.remove)
-        row.addWidget(self.apply)
-        self.body.addLayout(row)
-        self.notice = label("Pause playback to change FIR latency.", "muted")
-        self.notice.hide()
-        self.body.addWidget(self.notice)
-
-    @staticmethod
-    def _decimal(low, high, decimals, suffix=""):
-        control = QDoubleSpinBox()
-        control.setDecimals(decimals)
-        control.setRange(low, high)
-        control.setSuffix(suffix)
-        control.setKeyboardTracking(False)
-        return control
-
-    def _update_fields(self, *_):
-        kind = self.kind.currentData()
-        for field, visible in ((self.gain, kind in GAIN_FILTERS), (self.q, kind in Q_FILTERS),
-                               (self.order, kind.startswith("butter_")),
-                               (self.taps, kind.startswith("fir_"))):
-            field.setVisible(visible)
-            self.fields[field].setVisible(visible)
-
-    def set_band(self, band, rate, editable, latency_locked):
-        self.latency_locked = latency_locked
-        if not latency_locked:
-            self.notice.hide()
-        self.setEnabled(editable)
-        self.remove.setEnabled(not (latency_locked and self._delay(band)))
-        if band != self.band:
-            self.band = band
-            with QSignalBlocker(self.kind):
-                self.kind.setCurrentIndex(self.kind.findData(band.kind))
-            self.frequency.setMaximum(max(band.frequency_hz, rate / 2 - 0.01))
-            self.frequency.setValue(band.frequency_hz)
-            self.gain.setValue(band.gain_db)
-            self.q.setValue(band.q if band.q is not None else 1)
-            self.order.setValue(band.order)
-            self.taps.setValue(band.taps)
-            self.enabled.setChecked(band.enabled)
-        else:
-            self.frequency.setMaximum(max(band.frequency_hz, self.frequency.value(), rate / 2 - 0.01))
-        self._update_fields()
-
-    def _apply(self):
-        if self.band is None:
-            return
-        kind = self.kind.currentData()
-        updated = replace(
-            self.band, kind=kind, frequency_hz=self.frequency.value(),
-            gain_db=self.gain.value() if kind in GAIN_FILTERS else 0,
-            q=self.q.value() if kind in Q_FILTERS else None, enabled=self.enabled.isChecked(),
-            order=self.order.value(), taps=self.taps.value() | 1,
-        )
-        blocked = self.latency_locked and self._delay(self.band) != self._delay(updated)
-        self.notice.setVisible(blocked)
-        if not blocked:
-            self.apply_band.emit(updated)
-
-    @staticmethod
-    def _delay(band):
-        return (band.taps - 1) // 2 if band.enabled and band.kind.startswith("fir_") else 0

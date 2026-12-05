@@ -596,6 +596,7 @@ class ApplicationTest(unittest.TestCase):
         editor = panel.band_editor
         for _ in range(4):
             editor.add.click()
+            editor.filter_designer.fields.apply.click()
         self.assertEqual(editor.table.rowCount(), 7)
         self.assertFalse(editor.add.isEnabled())
         for row, name in ((3, "butter_lowpass"), (4, "fir_highpass"),
@@ -625,9 +626,20 @@ class ApplicationTest(unittest.TestCase):
         self.assertEqual(window.spectrum.mode.currentText(), "Raw")
         self.assertFalse(window.sidebar.isVisible())
         self.play()
-        for count in range(4, 8):
+        window.add_band.click()
+        designer = window.filter_designer
+        self.assertEqual(designer.fields.frequency.value(), 1000)
+        self.assertIsNone(transport.state.settings.bands)
+        designer.fields.remove.click()
+        self.assertIsNone(window.filter_designer)
+        self.assertIsNone(transport.state.settings.bands)
+        frequencies = (80, 500, 2500, 8000)
+        for count, frequency in enumerate(frequencies, 4):
             window.add_band.click()
+            window.filter_designer.fields.frequency.setValue(frequency)
+            window.filter_designer.fields.apply.click()
             self.wait(lambda: len(window._displayed_bands) == count)
+            self.assertEqual(transport.state.settings.bands[-1].frequency_hz, frequency)
         self.assertFalse(window.add_band.isEnabled())
         self.assertEqual(transport.state.mode, "Playing")
 
