@@ -1,0 +1,131 @@
+"""Bounded single-producer/single-consumer queues for PortAudio playback."""
+from collections import deque
+from dataclasses import dataclass
+from time import monotonic
+
+import numpy as np
+
+BLOCK_FRAMES = 1024
+QUEUE_BLOCKS = 4
+
+
+@dataclass(frozen=True)
+class Stamp:
+    generation: int
+    revision: int
+    start_frame: int
+    sample_rate: int
+
+
+@dataclass(frozen=True)
+class AudioBlock:
+    stamp: Stamp
+    original: np.ndarray
+    output: np.ndarray
+    processed: bool
+    transition: bool
+    eof: bool
+    master_gain_db: float | None = None
+    audition_original: bool = False
+    matched_playback: np.ndarray | None = None
+
+    @property
+    def playback(self):
+        if self.matched_playback is not None:
+            return self.matched_playback
+        return self.original if self.audition_original else self.output
+
+
+@dataclass(frozen=True)
+class Consumed:
+    block: AudioBlock
+    start: int
+    end: int
+    audible_at: float
+
+
+class PlaybackPipe:
+    """Worker publishes blocks. Only the callback owns the current block and offset."""
+
+    def __init__(self, position):
+        self.queue = deque()
+        self.consumed = deque(maxlen=32)
+        self.current = None
+        self.offset = 0
+        self.submitted = position
+        self.audible = position
+        self.input_done = False
+        self.underrun = False
+
+    def fill(self, outdata, frames, delay, underflow):
+        """Copy audio and publish notices. Return true once EOF is submitted."""
+        outdata.fill(0)
+        if underflow and not (self.input_done and not self.queue and self.current is None):
+            self.underrun = True
+        if self.underrun:
+            return False
+        written = 0
+        while written < frames:
+            if self.current is None:
+                try:
+                    self.current = self.queue.popleft()
+                except IndexError:
+                    if self.input_done:
+                        return True
+                    self.underrun = True
+                    return False
+                self.offset = 0
+            block = self.current
+            count = min(frames - written, len(block.output) - self.offset)
+            end = self.offset + count
+            outdata[written:written + count] = block.playback[self.offset:end]
+            deadline = monotonic() + max(0.0, delay + (written + count) / block.stamp.sample_rate)
+            self.consumed.append(Consumed(block, self.offset, end, deadline))
+            self.submitted = block.stamp.start_frame + end
+            written += count
+            self.offset = end
+            if end == len(block.output):
+                self.current = None
+                if block.eof:
+                    self.input_done = True
+        return self.input_done and not self.queue and self.current is None
+
+    def ready_notices(self, *, drained=False):
+        while self.consumed and (drained or self.consumed[0].audible_at <= monotonic()):
+            notice = self.consumed.popleft()
+            self.audible = notice.block.stamp.start_frame + notice.end
+            yield notice
+
+
+def list_devices():
+    import sounddevice as sd
+
+    return tuple(
+        (index, f"{device['name']} · {sd.query_hostapis(device['hostapi'])['name']}")
+        for index, device in enumerate(sd.query_devices())
+        if device["max_output_channels"] > 0
+    )
+
+
+def open_output(info, device, pipe):
+    import sounddevice as sd
+
+    try:
+        sd.check_output_settings(device=device, channels=info.channels, dtype="float32",
+                                 samplerate=info.sample_rate)
+
+        def callback(outdata, frames, timing, status):
+            done = pipe.fill(outdata, frames, timing.outputBufferDacTime - timing.currentTime,
+                             status.output_underflow)
+            if done:
+                raise sd.CallbackStop
+
+        # PortAudio accepts float32 for device I/O; source and DSP stay float64.
+        return sd.OutputStream(device=device, channels=info.channels, dtype="float32",
+                               samplerate=info.sample_rate, blocksize=BLOCK_FRAMES,
+                               callback=callback)
+    except (ValueError, sd.PortAudioError) as exc:
+        raise RuntimeError(
+            f"Output cannot open at {info.sample_rate:,} Hz, {info.channels} channel(s). "
+            f"Choose a compatible output device or audio file. {exc}"
+        ) from exc

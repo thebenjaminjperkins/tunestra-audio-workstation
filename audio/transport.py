@@ -1,0 +1,636 @@
+"""The playback worker owns decoding, device lifecycle and one serialized EQ engine."""
+from dataclasses import dataclass, replace
+from pathlib import Path
+from queue import Empty, SimpleQueue
+from threading import Event, Thread
+from time import monotonic
+
+import numpy as np
+
+from audio.analysis import AnalysisWorker
+from audio.audition import LevelMatcher
+from audio.export import ExportJob, ExportRequest
+from audio.sources import FileSource, SourceInfo, TestSignalSource
+from audio.streams import (
+    BLOCK_FRAMES, QUEUE_BLOCKS, AudioBlock, PlaybackPipe, Stamp, list_devices, open_output,
+)
+from audio.system_audio import IO_TIMEOUT, PipeWireSystemAudio
+from contracts import (
+    DSPProcessingError, DSPValidationError, EngineSnapshot, EqualizerSettings, MusicSpectrumConfig,
+)
+from dsp_adapter import Backend, validate_settings
+
+
+@dataclass(frozen=True)
+class State:
+    capabilities: frozenset[str] = frozenset()
+    info: SourceInfo | None = None
+    position: int = 0
+    mode: str = "Empty"
+    generation: int = 0
+    audible_revision: int = 0
+    settings: EqualizerSettings = EqualizerSettings()
+    snapshot: EngineSnapshot | None = None
+    processed: bool = False
+    devices: tuple[tuple[int, str], ...] = ()
+    device: int | None = None
+    device_message: str = ""
+    backend_error: str = ""
+    message: str = ""
+    error: bool = False
+    exporting: bool = False
+    system_audio_reason: str = ""
+    live_outputs: tuple[tuple[str, str], ...] = ()
+    live_device: str | None = None
+    live_apps: tuple[tuple[str, str], ...] = ()
+    live_app: str | None = None
+    loop: tuple[int, int] | None = None
+    audition_original: bool = False
+    match_audition: bool = False
+    band_edit: int = 0
+
+    @property
+    def live(self) -> bool:
+        return self.info is not None and self.info.live
+
+    @property
+    def running(self) -> bool:
+        return self.mode in ("Playing", "Buffering")
+
+
+class Transport:
+    def __init__(self, backend=None, *, source_factory=FileSource,
+                 stream_factory=open_output, device_provider=list_devices, system_audio=None):
+        self.backend = backend
+        self.source_factory = source_factory
+        self.stream_factory = stream_factory
+        self.device_provider = device_provider
+        self.system_audio = PipeWireSystemAudio() if system_audio is None else system_audio
+        self.state = State()
+        self.commands = SimpleQueue()
+        self.export_results = SimpleQueue()
+        self.closing = Event()
+        self.analysis = None
+        self.export_job = None
+        self.source = None
+        self._last_file = None
+        self._live_deadline = 0.0
+        self.engine = None
+        self.engine_serial = 0
+        self.stream = None
+        self.pipe = None
+        self.decoded = 0
+        self.underruns = 0
+        self._dry_delay = None
+        self._level_matcher = LevelMatcher()
+        self.thread = Thread(target=self._run, name="Playback DSP owner")
+        self.thread.start()
+
+    def send(self, command, *args):
+        if not self.closing.is_set():
+            self.commands.put((command, args))
+
+    def close(self):
+        self.closing.set()
+        self.commands.put(("", ()))
+
+    def _publish(self, **values):
+        self.state = replace(self.state, **values)
+
+    def _run(self):
+        try:
+            try:
+                if self.backend is None:
+                    self.backend = Backend.discover()
+                    if self.backend.module is None:
+                        self._publish(backend_error="Student DSP package is missing. "
+                                      "Check that the project includes the student_dsp folder.")
+            except Exception as exc:
+                self.backend = Backend()
+                message = f"Student DSP could not load. {exc}"
+                if isinstance(exc, ModuleNotFoundError):
+                    message += " Install requirements.txt with the app's Python, then restart."
+                self._publish(backend_error=message)
+            self.analysis = AnalysisWorker(self.backend)
+            caps = self.backend.capabilities
+            self._publish(capabilities=caps, processed="eq" in caps,
+                          system_audio_reason=self.system_audio.unavailable_reason())
+            self._devices()
+            while not self.closing.is_set():
+                try:
+                    command, args = self.commands.get(timeout=0.003 if self.state.running else 0.05)
+                except Empty:
+                    command = None
+                if self.closing.is_set():
+                    break
+                if command:
+                    try:
+                        getattr(self, f"_cmd_{command}")(*args)
+                    except DSPValidationError as exc:
+                        if command in ("settings", "edit_bands", "output_settings"):
+                            self._publish(message=str(exc), error=True)
+                        else:
+                            self._fail(exc)
+                    except Exception as exc:
+                        self._fail(exc)
+                if self.state.running:
+                    try:
+                        if self.state.mode == "Buffering":
+                            self._buffer_live()
+                        else:
+                            self._tick()
+                    except Exception as exc:
+                        self._fail(exc)
+        finally:
+            try:
+                self._close_stream()
+            finally:
+                if self.export_job is not None:
+                    self.export_job.cancelled.set()
+                try:
+                    if self.source is not None:
+                        self.source.close()
+                finally:
+                    if self.analysis is not None:
+                        self.analysis.close()
+                    if self.export_job is not None:
+                        self.export_job.thread.join()
+
+    def _devices(self):
+        try:
+            devices = self.device_provider()
+            message = "" if devices else "No output device found."
+            self._publish(devices=devices, device_message=message)
+        except Exception as exc:
+            self._publish(device_message=f"Output devices unavailable: {exc}")
+
+    def _close_stream(self):
+        stream, self.stream = self.stream, None
+        if stream is not None:
+            try:
+                if stream.active:
+                    stream.abort()
+            finally:
+                stream.close()
+
+    def _reposition(self, frame, *, reset=True, **values):
+        self._close_stream()
+        self.pipe = None
+        generation = self.state.generation + 1
+        self.analysis.invalidate(generation)
+        self.decoded = frame
+        self._dry_delay = None
+        self._level_matcher.reset()
+        self._publish(position=frame, generation=generation, **values)
+        if self.source is not None:
+            if self.state.live:
+                self.source.stop()
+            else:
+                self.source.seek(frame)
+        if self.engine is not None:
+            if reset:
+                self.engine.reset()
+            self._snapshot(self.engine.snapshot(), inspect=True)
+
+    def _snapshot(self, snapshot, *, inspect=False, **values):
+        self._publish(snapshot=snapshot, settings=snapshot.target_settings, **values)
+        if inspect:
+            self.analysis.inspect(self.state.generation, snapshot, self.engine_serial)
+
+    def _fail(self, exc):
+        frame = self.pipe.audible if self.pipe is not None else self.state.position
+        if self.state.live:
+            frame = 0
+        mode = "Stopped" if self.source is not None else "Empty"
+        # Drop the engine after a processing failure. A later explicit Play recreates it.
+        self.engine = None
+        try:
+            self._reposition(frame, snapshot=None, mode=mode)
+            if self.state.live:
+                self._disconnect_app()
+        except Exception as cleanup:
+            self._publish(mode=mode, snapshot=None, message=f"{exc} · Cleanup: {cleanup}", error=True)
+        else:
+            self._publish(message=str(exc), error=True)
+
+    def _create_engine(self, settings=None):
+        if self.state.processed:
+            info = self.state.info
+            engine = self.backend.create_engine(info.sample_rate, info.channels,
+                                                settings or self.state.settings)
+            engine.reset()
+            snapshot = engine.snapshot()
+            self.engine = engine
+            self.engine_serial += 1
+            self._publish(audible_revision=snapshot.revision)
+            self._snapshot(snapshot, inspect=True)
+
+    def _cmd_load(self, path):
+        # Pause during decoding and keep the previous source if the replacement fails.
+        self._cmd_pause()
+        try:
+            replacement = self.source_factory(path)
+        except Exception as exc:
+            self._publish(message=f"Could not open file: {exc}", error=True)
+            return
+        self._last_file = replacement.info.path
+        self._replace_source(replacement, live_outputs=(), live_device=None)
+
+    def _cmd_system_audio(self):
+        if self.state.live:
+            return
+        self._cmd_pause()
+        try:
+            replacement = self.system_audio.open()
+        except Exception as exc:
+            self._publish(message=f"Could not open system audio. {exc}", error=True)
+            return
+        self._replace_source(replacement, live_outputs=replacement.outputs,
+                             live_device=replacement.default_output)
+        self._cmd_live_apps()
+
+    def _cmd_live_apps(self):
+        if self.state.live and not self.state.running:
+            try:
+                apps = self.source.applications()
+            except OSError as exc:
+                self._publish(message=f"Could not list playing apps. {exc}", error=True)
+            else:
+                self._publish(live_apps=apps)
+
+    def _cmd_connect_app(self, app):
+        if not self.state.live or app not in dict(self.state.live_apps):
+            return
+        if self.state.running:
+            self._reposition(0, mode="Paused")
+        try:
+            self.source.connect_app(app)
+        except OSError as exc:
+            self._publish(message=str(exc), error=True)
+            return
+        self._publish(live_app=app)
+        self._cmd_play()
+
+    def _disconnect_app(self):
+        self.source.disconnect_app()
+        self._publish(live_app=None)
+
+    def _cmd_disconnect_app(self):
+        if self.state.live:
+            self._cmd_stop()
+
+    def _cmd_file_source(self):
+        if not self.state.live and (self.state.info is None or self.state.info.path is not None):
+            return
+        if self._last_file is not None:
+            self._cmd_load(self._last_file)
+        else:
+            self._replace_source(None, live_outputs=(), live_device=None)
+
+    def _cmd_test_signal(self, kind):
+        replacement = TestSignalSource(kind)
+        self._replace_source(replacement, live_outputs=(), live_device=None)
+
+    def _replace_source(self, replacement, **values):
+        old, self.source = self.source, replacement
+        self.engine = None
+        try:
+            self._reposition(0, info=replacement.info if replacement else None,
+                             mode="Stopped" if replacement else "Empty", snapshot=None,
+                             audible_revision=0, error=False, message="", loop=None,
+                             audition_original=False, live_apps=(), live_app=None, **values)
+        finally:
+            if old is not None:
+                old.close()
+        if replacement is not None:
+            self._create_engine()
+
+    def _cmd_device(self, device):
+        if self.state.live or device == self.state.device:
+            return
+        frame = self._audible_position()
+        playing = self.state.mode == "Playing"
+        self._reposition(frame, device=device, mode="Paused" if self.source else "Empty",
+                         error=False, message="")
+        if playing and frame < self.state.info.frames:
+            self._start()
+
+    def _cmd_live_device(self, device):
+        if not self.state.live or device == self.state.live_device:
+            return
+        if device not in {name for name, _ in self.state.live_outputs}:
+            raise OSError("Choose an available system-audio playback device.")
+        running = self.state.running
+        self._reposition(0, live_device=device, mode="Paused", error=False, message="")
+        if running:
+            self._start()
+
+    def _cmd_processed(self, processed):
+        if processed and "eq" not in self.state.capabilities:
+            return
+        if processed == self.state.processed:
+            return
+        resume_live = self.state.live and self.state.running
+        frame = 0 if self.state.live else self._audible_position()
+        self.engine = None
+        self._reposition(frame, processed=processed, mode="Paused" if self.source else "Empty",
+                         snapshot=None, audible_revision=0, error=False, message="",
+                         audition_original=False)
+        if self.source is not None:
+            self._create_engine()
+        if resume_live:
+            self._start()
+
+    def _cmd_play(self):
+        if self.source is None or self.state.running:
+            return
+        loop = self.state.loop
+        if loop and not loop[0] <= self.state.position < loop[1]:
+            self._reposition(loop[0], mode="Stopped")
+        elif not self.state.live and self.state.position >= self.state.info.frames:
+            self._reposition(0, mode="Stopped")
+        if self.engine is None:
+            self._create_engine()
+        self.underruns = 0
+        self._start()
+        self._publish(message="", error=False)
+
+    def _start(self):
+        if self.pipe is None:
+            self.pipe = PlaybackPipe(self.state.position)
+        if self.state.live:
+            self.source.start()
+            self._live_deadline = monotonic() + IO_TIMEOUT
+            self._publish(mode="Buffering")
+            return
+        self._produce()
+        if self.stream is None:
+            self.stream = self.stream_factory(self.state.info, self.state.device, self.pipe)
+        self.stream.start()
+        self._publish(mode="Playing")
+
+    def _buffer_live(self):
+        self._produce()
+        if len(self.pipe.queue) >= QUEUE_BLOCKS:
+            self.stream = self.source.open_output(self.state.live_device, self.pipe)
+            self.stream.start()
+            self._publish(mode="Playing")
+        elif monotonic() >= self._live_deadline:
+            raise OSError(f"No live audio arrived. Route a playing app to {self.state.info.name}.")
+
+    def _cmd_pause(self):
+        if not self.state.running:
+            return
+        if self.state.live:
+            self._reposition(0, mode="Paused")
+            self._disconnect_app()
+            return
+        self.stream.stop()
+        self._drain(drained=True)
+        self._publish(mode="Paused")
+        if self.pipe.underrun:
+            self._reposition(self.state.position)
+
+    def _cmd_stop(self):
+        if self.source is not None:
+            self._reposition(self.state.loop[0] if self.state.loop else 0,
+                             mode="Stopped", message="", error=False)
+            if self.state.live:
+                self._disconnect_app()
+
+    def _cmd_seek(self, frame):
+        if self.source is None or self.state.live:
+            return
+        playing = self.state.running
+        frame = max(0, min(frame, self.state.info.frames))
+        mode = "Stopped" if self.state.mode == "Stopped" else "Paused"
+        loop = self.state.loop
+        if loop and not loop[0] <= frame < loop[1]:
+            loop = None
+        self._reposition(frame, mode=mode, message="", error=False, loop=loop)
+        if playing and frame < self.state.info.frames:
+            self._start()
+        elif playing:
+            self._publish(mode="Ended")
+
+    def _cmd_settings(self, settings):
+        if not self.state.processed or settings == self.state.settings:
+            return
+        playing = self.state.running
+        live = "live_updates" in self.state.capabilities
+        current = self.state.settings
+        if settings.bands is not None and "configurable_bands" not in self.state.capabilities:
+            return
+        structural = settings.bands != current.bands
+        rate = self.state.info.sample_rate if self.state.info else 48_000
+        validate_settings(settings, rate)
+        changes_latency = self._fir_delay(settings) != self._fir_delay(current)
+        if playing and (not live or (not structural and settings.mid.q != current.mid.q)):
+            return
+        if playing and changes_latency:
+            raise DSPValidationError("Pause playback to change FIR latency.")
+        if self.engine is None:
+            if self.state.info is not None:
+                self._create_engine(settings)
+                self._publish(message="", error=False)
+            else:
+                self._publish(settings=settings, message="", error=False)
+            return
+        snapshot = self.engine.configure(settings)
+        if live and (playing or not (structural or changes_latency)):
+            self._snapshot(snapshot, inspect=True, message="", error=False)
+        else:
+            # Prefetched audio was rendered with the prior settings. Replace it at the paused frame.
+            self._reposition(self.state.position, snapshot=None, audible_revision=snapshot.revision,
+                             message="", error=False)
+
+    @staticmethod
+    def _fir_delay(settings):
+        return 0 if settings.bypass else sum(
+            (band.taps - 1) // 2 for _, band in settings.named_bands()
+            if band.enabled and band.kind.startswith("fir_")
+        )
+
+    def _cmd_edit_bands(self, bands, token):
+        try:
+            settings = self.state.settings
+            if bands is None:
+                settings = EqualizerSettings(master_gain_db=settings.master_gain_db, bypass=settings.bypass)
+            else:
+                settings = replace(settings, bands=bands)
+            self._cmd_settings(settings)
+        finally:
+            self._publish(band_edit=token)
+
+    def _cmd_output_settings(self, gain, bypass):
+        self._cmd_settings(replace(self.state.settings, master_gain_db=gain, bypass=bypass))
+
+    def _cmd_loop(self, region):
+        info = self.state.info
+        if info is None or info.live or region == self.state.loop:
+            return
+        if region is not None:
+            start, end = region
+            if not 0 <= start < end <= info.frames or end - start < min(BLOCK_FRAMES, info.frames):
+                self._publish(message="Choose a loop at least one audio block long.", error=True)
+                return
+        playing = self.state.running
+        frame = self._audible_position()
+        if region is not None and not region[0] <= frame < region[1]:
+            frame = region[0]
+        self._reposition(frame, mode="Paused" if playing else self.state.mode,
+                         loop=region, message="", error=False)
+        if playing and frame < info.frames:
+            self._start()
+        elif playing:
+            self._publish(mode="Ended")
+        elif self.state.mode == "Ended" and frame < info.frames:
+            self._publish(mode="Paused")
+
+    def _cmd_audition(self, original):
+        if self.state.processed and self.state.info is not None:
+            self._publish(audition_original=bool(original))
+
+    def _cmd_match_audition(self, enabled):
+        self._level_matcher.reset()
+        self._publish(match_audition=bool(enabled))
+
+    def _cmd_music_config(self, config):
+        if ("configurable_music" in self.state.capabilities and isinstance(config, MusicSpectrumConfig)
+                and config.fft_size in (8192, 16384, 32768)
+                and config.smoothing_ms in (0, 150, 500, 2000)
+                and config.window == "hann" and config.bands_per_octave == 12
+                and config.floor_db == -120):
+            self.analysis.configure_music(config)
+
+    def _cmd_export(self, destination):
+        if self.state.info is None or self.state.info.path is None:
+            return
+        self._cmd_export_request(ExportRequest(self.state.info, Path(destination), self.state.settings))
+
+    def _cmd_export_request(self, request):
+        if not {"eq", "levels"} <= self.state.capabilities:
+            return
+        if self.export_job is not None and self.export_job.thread.is_alive():
+            return
+        self._publish(exporting=True)
+        self.export_job = ExportJob(self.backend, request, self._finish_export)
+
+    def _finish_export(self, result):
+        # Publish completion back through the owner so the GUI sees a serialized state.
+        self.send("export_finished", result)
+
+    def _cmd_export_finished(self, result):
+        self.export_job.thread.join()
+        self.export_job = None
+        self._publish(exporting=False)
+        self.export_results.put(result)
+
+    def _produce(self):
+        info = self.state.info
+        loop = self.state.loop
+        limit = loop[1] if loop else info.frames
+        for _ in range(QUEUE_BLOCKS):
+            if len(self.pipe.queue) >= QUEUE_BLOCKS:
+                break
+            if loop and self.decoded >= limit:
+                self.decoded = loop[0]
+                self.source.seek(self.decoded)
+            frames = BLOCK_FRAMES if info.live else min(BLOCK_FRAMES, limit - self.decoded)
+            if frames <= 0:
+                break
+            dry = self.source.read(frames)
+            if not len(dry):
+                if info.live:
+                    break
+                raise OSError("Source ended before the expected frame count.")
+            snapshot = self.state.snapshot
+            revision = snapshot.revision if snapshot is not None else 0
+            transition = snapshot.transition_active if snapshot is not None else False
+            master_gain_db = snapshot.target_settings.master_gain_db if snapshot and not transition else None
+            stamp = Stamp(self.state.generation, revision, self.decoded, info.sample_rate)
+            if self.state.processed:
+                wet = self.engine.process_block(dry)
+                wet.setflags(write=False)
+                if transition:
+                    update = self.engine.snapshot()
+                    if update.transition_active != transition:
+                        self._snapshot(update)
+            else:
+                wet = dry
+            if snapshot and snapshot.target_design.latency_frames:
+                latency = snapshot.target_design.latency_frames
+                if self._dry_delay is None:
+                    self._dry_delay = np.zeros((latency, info.channels))
+                aligned = np.concatenate((self._dry_delay, dry), axis=0)
+                dry, self._dry_delay = aligned[:-latency], aligned[-latency:].copy()
+                dry.setflags(write=False)
+            matched = None
+            if self.state.processed and self.state.match_audition:
+                matched = self._level_matcher.apply(dry, wet, self.state.audition_original,
+                                                    info.sample_rate)
+            self.decoded += len(dry)
+            self.pipe.queue.append(AudioBlock(stamp, dry, wet, self.state.processed, transition,
+                                              eof=not loop and self.decoded == info.frames,
+                                              master_gain_db=master_gain_db,
+                                              audition_original=self.state.audition_original,
+                                              matched_playback=matched))
+        if not info.live and not loop and self.decoded >= info.frames:
+            self.pipe.input_done = True
+
+    def _drain(self, *, drained=False):
+        revision = self.state.audible_revision
+        for notice in self.pipe.ready_notices(drained=drained):
+            revision = notice.block.stamp.revision
+            self.analysis.consume(notice)
+        if self.pipe.audible != self.state.position or revision != self.state.audible_revision:
+            self._publish(position=self.pipe.audible, audible_revision=revision)
+
+    def _audible_position(self):
+        if self.pipe is not None:
+            self._drain()
+        return self.state.position
+
+    def _tick(self):
+        self._drain()
+        if self.state.processed:
+            display = self.analysis.display
+            inspection = self.analysis.inspection
+            state = self.state
+            if (display and display.error and display.stamp.generation == state.generation
+                    and display.stamp.revision == state.audible_revision):
+                raise DSPProcessingError(display.error)
+            if (inspection and inspection.error and state.snapshot is not None
+                    and inspection.generation == state.generation
+                    and inspection.revision == state.snapshot.revision):
+                raise DSPProcessingError(inspection.error)
+        if self.state.live:
+            if self.pipe.underrun or not self.stream.active:
+                raise OSError(getattr(self.stream, "error", "")
+                              or "System audio output stopped. Check the device and press Play to retry.")
+            self._produce()
+        elif self.pipe.underrun:
+            self.underruns += 1
+            # Finish audio already submitted, then restart at the next source frame.
+            self.stream.stop()
+            self._drain(drained=True)
+            frame = self.state.position
+            if self.state.loop and frame >= self.state.loop[1]:
+                frame = self.state.loop[0]
+            self._reposition(frame, mode="Paused", message="Output underrun · stream reset.")
+            if self.underruns >= 3:
+                self._publish(message="Repeated output underruns. Press Play to retry or change device.",
+                              error=True)
+            elif self.state.position < self.state.info.frames:
+                self._start()
+            else:
+                self._publish(mode="Ended")
+        elif not self.stream.active:
+            if not self.pipe.input_done or self.pipe.submitted < self.state.info.frames:
+                raise RuntimeError("Output stream stopped unexpectedly. Check your playback device.")
+            self._drain(drained=True)
+            self._close_stream()
+            self.pipe = None
+            self._publish(mode="Ended")
+        else:
+            self._produce()

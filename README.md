@@ -1,0 +1,73 @@
+# DSP Equalizer
+
+DSP Equalizer is a native Qt Widgets application for playing local mono and stereo audio and inspecting an equalizer with up to seven configurable bands. The repository includes the application and the interface the DSP backend implements. [DSP/UI contract](docs/DSP_UI_CONTRACT.md) · [Integration guide](docs/INTEGRATION.md)
+
+## Install and run
+
+From the repository directory, create a Python virtual environment and install the dependencies. On Linux, install your distribution’s PortAudio runtime for device playback.
+
+```sh
+python -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python main.py
+```
+
+On Windows PowerShell, use `.\.venv\Scripts\python.exe` in place of `.venv/bin/python`.
+
+If the status bar says `No module named 'scipy'`, install the dependencies with the command above and restart the app using that same interpreter. The app loads the DSP backend at startup.
+
+## Play a file
+
+1. Choose **Open File** and select a nonempty mono or stereo file. WAV works through SoundFile. MP3 availability depends on the libsndfile build loaded by SoundFile.
+2. Choose **System default** or a named playback device. The device must accept the file’s original sample rate and channel count.
+3. Use **Play**, **Pause**, **Stop**, and the seek slider to navigate. Press **Ctrl+O** to open a file or **Ctrl+Space** to play or pause.
+
+The bundled DSP backend supports live EQ and bypass. Select **Original only** to play at the file’s level. Changing the playback signal pauses a file at the current position.
+
+## Play system audio on Linux
+
+System audio uses a Linux PipeWire session with its PulseAudio compatibility service and the `pactl` and `pw-cat` commands. [PipeWire PulseAudio compatibility](https://docs.pipewire.org/page_module_protocol_pulse.html)
+
+1. Start playback in Spotify or another app, then select **System audio** under **Source** in DSP Equalizer.
+2. Choose the app under **Playing app** and your speakers or headphones under **Output**. Click **Refresh** if you started playback after opening the picker.
+3. Click **Connect and Play**. Use **Disconnect** to restore the app's previous output. You can switch **Output** while connected.
+
+Pause, Stop, switching sources, and closing DSP Equalizer also restore routes the app moved. The picker lists apps with playback streams visible to PipeWire’s PulseAudio service. For manual routing, send audio to **DSP Equalizer Capture** in the desktop mixer and press **Play** with no app selected in the picker. Capture runs in stereo at 48 kHz. [System-audio backend](audio/system_audio.py)
+
+## Configure and inspect the EQ
+
+The equalizer starts with a 250 Hz low shelf, a 1 kHz bell, and a 4 kHz high shelf. Click **+ Band** to add a bell, up to seven filters. The slider and readout on each card adjust gain for bells and shelves or cutoff frequency for the other filter types. Click **Details…** on a card to edit its type, frequency, Q, order, or taps, and inspect that filter's magnitude, phase, group delay, poles, zeros, and coefficients.
+
+The slider cards, sidebar, and filter analysis list bands from lowest to highest frequency. A cutoff slider stays in place while you drag it. Its card moves into order when you release it, and an open details window follows the same filter. In **Filter Analysis**, **Reset zoom** restores the full frequency range for the response and phase or group-delay plots.
+
+Click **Filters** to expand the sidebar with a list of bands and a preview of their combined EQ response. Use **Pop out** to open the sidebar beside the full-system plots in **Filter Analysis**. Close the window or click **Dock** to return the sidebar to the main window.
+
+Band edits apply during playback when they preserve FIR delay. **Reset EQ** restores the three-band preset. **Band table…** opens the full table for editing several bands together.
+
+**Presets** includes **Flat**, **Vocal Clarity**, and **60 Hz Notch**. Use **Save current bands…** to save a named preset locally. Loading a preset restores its band types, frequencies, gains, and enabled states. Master attenuation and bypass remain separate playback settings.
+
+Choose bell, low or high shelf, low-pass, high-pass, notch, Butterworth low-pass or high-pass (orders 1–8), or linear-phase FIR low-pass or high-pass (15–129 odd taps). **Filter Analysis** shows magnitude, phase or group delay, poles and zeros, SOS coefficients or FIR taps, and the total FIR delay. FIR adds causal delay without changing the source duration. Original comparisons are delayed by that same amount while the FIR is active. Pause for edits that change FIR delay, including bypassing an active FIR.
+
+## Compare original and processed audio
+
+**Raw** shows original and processed peak amplitude in dBFS after one full 4096-frame Hann window. **Music** shows summed 1/12-octave band power relative to a full-scale sine as a continuous trace. **Music Bars** sums four neighboring Music bands into each bar and shows original and processed power side by side. In either Music mode, choose an 8192-, 16,384-, or 32,768-frame window and adjust time averaging. Select a channel, toggle either signal, or freeze the display. **Compensate Master** removes master attenuation from the displayed processed levels. **Show EQ difference** graphs processed minus original in dB for bands with enough signal.
+
+Choose **Bass**, **Mids**, or **Treble** under **Zoom**, scroll over the plot to zoom around the pointer, or drag empty plot space to pan. **Full range** resets the view. The spectrum and difference plots share the same frequency range and cursor.
+
+In **Music**, open **Loop / A–B**, seek to the desired in and out points, and click **Set loop start** and **Set loop end**. Enable **Loop**, press Play, then use **Listen to** to switch between **A · Original** and **B · Processed** while viewing both spectra. The selection applies as queued audio drains. For Music analysis to update, the passage must be at least as long as the chosen FFT window.
+
+Enable **Match levels** to attenuate the louder A/B signal using recent RMS levels. The match applies to listening, and the spectra continue to show the original and EQ-processed signals. System audio has the same comparison under **A–B**. The status bar displays the actual listening output's sample peak. **CLIP** stays lit after an over-full-scale sample and can be clicked to clear it.
+
+Select **Sine sweep** or **Pink noise** under **Source** for a repeatable 16-second, 48 kHz mono test. The sweep runs from 20 Hz to 20 kHz. Both test signals support seeking and looping.
+
+**Export** renders a 24-bit PCM WAV using a separate engine at the file's original sample rate and channel count. It uses the configured EQ and master attenuation.
+
+The app preserves a file’s sample rate and channel count throughout playback and export. Seeking, stopping, and output device changes reset filter histories, so playback starting at a new position can have an initial-rest transient. With live updates enabled, already queued audio drains in order before updated settings are audible.
+
+## Test
+
+```sh
+python -m unittest discover -v
+```
+
+The suite uses Qt offscreen, temporary audio files, a manually clocked device, and test-only DSP records. Physical playback requires testing on a machine with a compatible device. DSP correctness is verified separately by the student.

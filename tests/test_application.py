@@ -1,0 +1,791 @@
+from dataclasses import replace
+from pathlib import Path
+import json
+from tempfile import TemporaryDirectory
+from threading import get_ident
+from time import monotonic
+import os
+import unittest
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QSettings
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QInputDialog
+import numpy as np
+import soundfile as sf
+
+from audio.streams import BLOCK_FRAMES
+from audio.system_audio import LiveCapture
+from audio.transport import Transport
+from contracts import BandSettings, DSPProcessingError, EqualizerSettings
+from dsp_adapter import Backend
+from tests.fakes import FakeDSP, FakeOutput, FakeSystemAudio
+from ui.window import MainWindow
+from ui.presets import PresetStore
+
+
+class ApplicationTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.folder = TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.path = Path(self.folder.name) / "stereo.wav"
+        self.dry = np.repeat([[index / 16, -index / 16] for index in range(1, 9)],
+                             BLOCK_FRAMES, axis=0)[:7 * BLOCK_FRAMES + 55]
+        sf.write(self.path, self.dry, 48_000, subtype="FLOAT")
+        self.outputs = []
+
+    def wait(self, predicate):
+        deadline = monotonic() + 3
+        while not predicate():
+            if monotonic() >= deadline:
+                self.fail(f"Timed out. Current transport state: {self.transport.state}")
+            QTest.qWait(5)
+
+    def start(self, fake=None, *, with_window=False, with_device=True, with_system_audio=False,
+              system_audio_fails=False, discover_backend=False, preset_settings=None):
+        def output(info, device, pipe):
+            stream = FakeOutput(info, device, pipe)
+            self.outputs.append(stream)
+            return stream
+
+        self.system_audio = FakeSystemAudio(output if with_system_audio else None, fail=system_audio_fails)
+        backend = None if discover_backend else Backend(fake)
+        self.transport = Transport(backend, stream_factory=output, system_audio=self.system_audio,
+                                   device_provider=lambda: ((4, "Test Stereo"),) if with_device else ())
+        self.addCleanup(self._shutdown)
+        if with_window:
+            self.window = MainWindow(self.transport, preset_settings=preset_settings)
+            self.window.show()
+            self.addCleanup(self.window.close)
+        return self.transport
+
+    def _shutdown(self):
+        self.transport.close()
+        self.transport.thread.join(3)
+        self.assertFalse(self.transport.thread.is_alive())
+        self.assertFalse(self.transport.analysis.thread.is_alive())
+
+    def load(self):
+        self.transport.send("load", self.path)
+        self.wait(lambda: self.transport.state.info is not None)
+
+    def play(self):
+        self.transport.send("play")
+        self.wait(lambda: self.transport.state.mode == "Playing")
+
+    def pump(self, frames, *, underflow=False):
+        before = self.transport.state.position
+        output = self.outputs[-1].pump(frames, underflow=underflow)
+        self.wait(lambda: self.transport.state.position >= before + frames
+                  or self.transport.state.mode != "Playing")
+        return output
+
+    def test_launch_and_close_without_device_or_dsp(self):
+        self.start(with_window=True, with_device=False)
+        self.wait(lambda: "No output device" in self.window.backend.full_text)
+        self.assertEqual(self.window.mode.currentText(), "Original — DSP pending")
+        self.assertFalse(self.window.export.isEnabled())
+        self.assertFalse(self.window.gains["master"].isEnabled())
+        self.assertFalse(self.window.spectrum.original.isEnabled())
+        self.assertFalse(self.window.source.model().item(1).isEnabled())
+        self.assertFalse(self.window.inspection.isVisible())
+        self.window.open_analysis.click()
+        self.assertTrue(self.window.inspection.isVisible())
+        self.assertIn("EQ engine pending", self.window.inspection.status.text())
+        self.assertTrue(self.window.inspection.response_note.isVisible())
+        self.assertFalse(self.window.inspection.response_fig.isVisible())
+        self.window.inspection.tabs.setCurrentIndex(2)
+        analysis_window = self.window.analysis_window
+        self.assertTrue(analysis_window.isVisible())
+        self.assertTrue(analysis_window.isWindow())
+        self.assertFalse(analysis_window.isModal())
+        self.assertIs(self.window.inspection.window(), analysis_window)
+        self.assertTrue(self.window.spectrum.isVisible())
+        self.assertTrue(self.window.play.isVisible())
+        analysis_window.close()
+        self.assertFalse(self.window.inspection.isVisible())
+        self.assertIs(self.window.inspection.window(), analysis_window)
+        self.window.open_analysis.click()
+        self.assertEqual(self.window.inspection.tabs.currentIndex(), 2)
+        self.assertTrue(analysis_window.isVisible())
+        self.window.close()
+        self.wait(lambda: not self.window.isVisible())
+        self.assertFalse(analysis_window.isVisible())
+        self.assertFalse(self.transport.thread.is_alive())
+
+    def test_discovery_failure_remains_visible_during_original_playback(self):
+        missing = ModuleNotFoundError("No module named 'scipy'", name="scipy")
+        with patch.object(Backend, "discover", side_effect=missing):
+            self.start(with_window=True, discover_backend=True)
+            self.wait(lambda: "No module named 'scipy'" in self.window.backend.full_text)
+        self.load()
+        self.play()
+        self.pump(BLOCK_FRAMES)
+        self.wait(lambda: self.window.status.text() == "Playing")
+        self.assertEqual(self.window.mode.currentText(), "Original — DSP unavailable")
+        self.assertIn("No module named 'scipy'", self.window.backend.full_text)
+        self.assertIn("requirements.txt", self.window.backend.full_text)
+
+    def test_system_audio_switches_routes_and_stops_capture_when_paused(self):
+        fake = FakeDSP("eq", "spectrum", "levels")
+        transport = self.start(fake, with_window=True, with_system_audio=True)
+        self.load()
+        self.window.source.setCurrentIndex(1)
+        self.wait(lambda: transport.state.live and self.window.output.currentData() == "speakers")
+        source = self.system_audio.sources[0]
+        self.assertFalse(source.running)
+        self.assertFalse(self.window.seek.isVisible())
+        self.assertFalse(self.window.export.isEnabled())
+        self.assertIn("LIVE", self.window.time.text())
+        self.play()
+        self.assertEqual(self.outputs[-1].device, "speakers")
+        self.assertTrue((self.pump(BLOCK_FRAMES) == 0.125).all())
+        self.assertTrue((fake.engines[-1].blocks[0] == 0.25).all())
+        transport.send("pause")
+        self.wait(lambda: transport.state.mode == "Paused" and not source.running)
+        self.assertTrue(self.outputs[-1].closed)
+        self.window.output.setCurrentIndex(self.window.output.findData("headphones"))
+        self.wait(lambda: transport.state.live_device == "headphones")
+        self.play()
+        self.assertEqual(source.starts, 2)
+        self.assertEqual(self.outputs[-1].device, "headphones")
+        self.window.source.setCurrentIndex(0)
+        self.wait(lambda: not transport.state.live and source.closed and self.window.seek.isVisible())
+        self.assertEqual(transport.state.info.path, self.path)
+        self.assertTrue(self.outputs[-1].closed)
+
+    def test_failed_system_audio_selection_restores_file_selector(self):
+        transport = self.start(with_window=True, with_system_audio=True, system_audio_fails=True)
+        self.load()
+        self.window.source.setCurrentIndex(1)
+        self.wait(lambda: transport.state.error and self.window.source.currentIndex() == 0)
+        self.assertEqual(transport.state.info.path, self.path)
+        self.assertIn("Test capture unavailable", self.window.backend.full_text)
+
+    def test_connect_playing_app_from_window_and_keep_route_when_output_changes(self):
+        transport = self.start(FakeDSP("eq"), with_window=True, with_system_audio=True)
+        window = self.window
+        window.source.setCurrentText("System audio")
+        self.wait(lambda: window.live_app_picker.findText("Spotify") >= 0)
+        window.live_app_picker.setCurrentText("Spotify")
+        window.output.setCurrentIndex(window.output.findData("headphones"))
+        window.connect_app.click()
+        self.wait(lambda: transport.state.mode == "Playing" and transport.state.live_app == "spotify")
+        source = self.system_audio.sources[0]
+        self.assertEqual(source.routed_app, "spotify")
+        self.assertEqual(self.outputs[-1].device, "headphones")
+        self.assertTrue((self.pump(BLOCK_FRAMES) == 0.125).all())
+
+        window.output.setCurrentIndex(window.output.findData("speakers"))
+        self.wait(lambda: transport.state.mode == "Playing" and len(self.outputs) == 2)
+        self.assertEqual(self.outputs[-1].device, "speakers")
+        self.assertEqual(source.routed_app, "spotify")
+        window.connect_app.click()
+        self.wait(lambda: transport.state.live_app is None and transport.state.mode == "Stopped")
+        self.assertIsNone(source.routed_app)
+        self.assertTrue(self.outputs[-1].closed)
+
+    def test_pipewire_routes_and_restores_only_selected_application_streams(self):
+        target = "dsp_equalizer_capture_test"
+        sinks = [{"index": 1, "name": "speakers"}, {"index": 2, "name": "headphones"},
+                 {"index": 3, "name": target}]
+
+        def stream(index, sink, name):
+            return {"index": index, "client": index + 10, "sink": sink, "properties": {
+                "application.name": name, "application.id": name.casefold(), "object.serial": index + 100,
+            }}
+
+        streams = {
+            20: stream(20, 1, "Spotify"), 21: stream(21, 2, "Spotify"),
+            22: stream(22, 2, "Firefox"), 23: stream(23, 1, "DSP Equalizer"),
+        }
+        moves = []
+
+        def pactl(*args):
+            if args == ("--format=json", "list", "sinks"):
+                return json.dumps(sinks)
+            if args == ("--format=json", "list", "sink-inputs"):
+                return json.dumps(list(streams.values()))
+            command, input_id, output = args
+            self.assertEqual(command, "move-sink-input")
+            index = int(input_id)
+            streams[index]["sink"] = next(item["index"] for item in sinks if item["name"] == output)
+            moves.append((index, output))
+
+        with patch("audio.system_audio._pactl", side_effect=pactl):
+            capture = LiveCapture(target, None, (), "speakers")
+            self.assertEqual(capture.applications(), (("firefox", "Firefox"), ("spotify", "Spotify")))
+            try:
+                capture.connect_app("spotify")
+                self.assertEqual(moves, [(20, target), (21, target)])
+                streams[20]["sink"] = 2  # Respect a route changed in the desktop mixer.
+                streams[24] = stream(24, 1, "Spotify")
+                streams[25] = stream(25, 3, "Spotify")
+                capture._route_inputs("spotify")
+            finally:
+                capture.disconnect_app()
+        self.assertEqual(moves, [(20, target), (21, target), (24, target),
+                                 (21, "headphones"), (24, "speakers"), (25, "speakers")])
+        self.assertEqual([streams[i]["sink"] for i in (20, 21, 22, 23, 24, 25)], [2, 2, 2, 1, 1, 1])
+
+    def test_original_playback_device_seek_eof_and_replay(self):
+        transport = self.start()
+        self.load()
+        transport.send("device", 4)
+        self.wait(lambda: transport.state.device == 4)
+        self.play()
+        self.assertEqual(self.outputs[-1].device, 4)
+        self.assertEqual(self.outputs[-1].info.sample_rate, 48_000)
+        np.testing.assert_array_equal(self.pump(BLOCK_FRAMES), self.dry[:BLOCK_FRAMES])
+        transport.send("device", None)
+        self.wait(lambda: len(self.outputs) == 2 and self.outputs[-1].active)
+        self.assertEqual(transport.state.position, BLOCK_FRAMES)
+        np.testing.assert_array_equal(self.pump(BLOCK_FRAMES), self.dry[BLOCK_FRAMES:2 * BLOCK_FRAMES])
+        transport.send("seek", len(self.dry) - 55)
+        self.wait(lambda: len(self.outputs) == 3 and self.outputs[-1].active)
+        final = self.outputs[-1].pump(BLOCK_FRAMES)
+        np.testing.assert_array_equal(final[:55], self.dry[-55:])
+        self.assertFalse(final[55:].any())
+        self.wait(lambda: transport.state.mode == "Ended")
+        self.assertEqual(transport.state.position, len(self.dry))
+        self.play()
+        self.assertEqual(transport.state.position, 0)
+        transport.send("stop")
+        self.wait(lambda: transport.state.mode == "Stopped")
+        self.assertEqual(transport.state.position, 0)
+        self.assertTrue(all(stream.closed for stream in self.outputs))
+
+    def test_decode_error_keeps_existing_source(self):
+        self.start()
+        self.load()
+        self.transport.send("load", self.path.with_name("missing.wav"))
+        self.wait(lambda: self.transport.state.error)
+        self.assertEqual(self.transport.state.info.path, self.path)
+        self.play()
+        self.assertEqual(self.transport.state.mode, "Playing")
+
+    def test_settings_controls_reach_engine_and_pause_resets_only_when_needed(self):
+        fake = FakeDSP("eq")
+        transport = self.start(fake, with_window=True)
+        self.load()
+        self.wait(lambda: self.window.gains["bass"].isEnabled() and bool(fake.engines))
+        engine = fake.engines[0]
+        self.window.gains["bass"].slider.setValue(5)
+        self.window.gains["master"].spin.setValue(-9.5)
+        self.window.inspection.q.setValue(1.5)
+        self.window.bypass.click()
+        self.wait(lambda: transport.state.snapshot is not None
+                  and transport.state.snapshot.target_settings.bypass)
+        settings = transport.state.settings
+        self.assertEqual((settings.bass.gain_db, settings.master_gain_db, settings.mid.q),
+                         (2.5, -9.5, 1.5))
+        self.assertEqual(self.window.gains["bass"].spin.value(), 2.5)
+        before = engine.calls.count("reset")
+        self.play()
+        self.wait(lambda: not self.window.gains["bass"].isEnabled())
+        self.assertEqual(self.window.eq_hint.text(), "Pause to adjust EQ.")
+        rendered = self.pump(BLOCK_FRAMES)
+        self.assertTrue((rendered == 0.125).all())
+        transport.send("pause")
+        self.wait(lambda: transport.state.mode == "Paused")
+        self.play()
+        self.assertEqual(engine.calls.count("reset"), before)
+        self.assertEqual(len(self.outputs), 1)
+        transport.send("pause")
+        self.wait(lambda: transport.state.mode == "Paused" and self.window.reset.isEnabled())
+        self.window.reset.click()
+        self.wait(lambda: engine.calls.count("reset") == before + 1
+                  and transport.state.settings.mid.q == 1)
+        self.assertEqual(transport.state.position, BLOCK_FRAMES)
+        self.assertEqual(transport.state.settings.master_gain_db, -9.5)
+        self.assertTrue(transport.state.settings.bypass)
+        core_calls = [call for call in engine.calls if call != "snapshot"]
+        self.assertEqual(core_calls[:3], ["reset", "configure", "reset"])
+        self.assertEqual(core_calls[-2:], ["configure", "reset"])
+        self.assertNotEqual(engine.owner, get_ident())
+        self.assertEqual(engine.blocks[0].shape, (BLOCK_FRAMES, 2))
+        self.assertEqual(engine.blocks[0].dtype, np.float64)
+
+    def test_live_edit_preserves_state_and_inspection_uses_effective_data(self):
+        fake = FakeDSP("eq", "live_updates", "filter_analysis")
+        transport = self.start(fake, with_window=True)
+        self.load()
+        self.wait(lambda: self.window.inspection.analysis is not None)
+        self.play()
+        self.wait(lambda: self.window.gains["mid"].isEnabled() and not self.window.inspection.q.isEnabled())
+        panel = self.window.inspection
+        self.window.open_analysis.click()
+        self.assertTrue(self.window.gains["mid"].isVisible())
+        self.window.analysis_window.resize(1440, 900)
+        self.wait(lambda: panel.phase.x() > panel.magnitude.x())
+        self.window.analysis_window.resize(960, 640)
+        self.wait(lambda: panel.phase.y() > panel.magnitude.y())
+        self.window.gains["mid"].spin.setValue(-2)
+        self.wait(lambda: "Transition active" in self.window.inspection.status.text()
+                  and self.window.inspection.analysis is not None)
+        self.assertEqual(fake.engines[0].calls.count("reset"), 1)
+        self.assertEqual(len(fake.inspected), 2)
+        self.assertEqual(panel.table.item(0, 4).text(), "1")
+        panel.master.setChecked(True)
+        self.assertTrue((panel.response_lines[0][-1].getData()[1] == -12).all())
+        panel.copy.click()
+        self.assertIn("Section\tb0\tb1", self.app.clipboard().text())
+        self.assertTrue(all(owner != fake.engines[0].owner for owner, _ in fake.inspected))
+        transport.send("stop")
+        self.wait(lambda: transport.state.mode == "Stopped" and panel.analysis is not None
+                  and not panel.snapshot.transition_active)
+        self.assertEqual(len(fake.inspected), 2)
+
+    def test_spectrum_runs_on_consumed_frames_and_stale_results_are_discarded(self):
+        fake = FakeDSP("spectrum", "levels")
+        transport = self.start(fake, with_window=True)
+        self.load()
+        self.play()
+        self.assertFalse(fake.spectra)
+        for _ in range(6):
+            self.pump(BLOCK_FRAMES)
+        self.wait(lambda: bool(fake.spectra) and self.window.spectrum.shown is not None)
+        owner, samples, rate = fake.spectra[0]
+        self.assertEqual(rate, 48_000)
+        start = (round(samples[0, 0] * 16) - 1) * BLOCK_FRAMES
+        np.testing.assert_array_equal(samples, self.dry[start:start + 4096])
+        self.assertNotEqual(owner, get_ident())
+        self.assertFalse(self.window.spectrum.processed.isEnabled())
+        old = self.window.spectrum.shown
+        transport.send("pause")
+        self.wait(lambda: self.window.status.text() == "Paused")
+        self.assertIs(self.window.spectrum.shown, old)
+        transport.send("seek", 10)
+        self.wait(lambda: self.window.spectrum.shown is None)
+        transport.analysis.display = old
+        self.play()
+        QTest.qWait(60)
+        self.assertIsNone(self.window.spectrum.shown)
+        transport.send("stop")
+        self.wait(lambda: self.window.status.text() == "Stopped")
+        self.assertIsNone(self.window.spectrum.shown)
+
+    def test_actual_backend_displays_first_full_spectrum_and_filter_analysis(self):
+        rate = 48_000
+        size = 4096
+        frames = np.arange(size)
+        samples = np.column_stack((np.sin(2 * np.pi * 64 * frames / size),
+                                   0.5 * np.sin(2 * np.pi * 128 * frames / size)))
+        sf.write(self.path, np.tile(samples, (2, 1)), rate, subtype="DOUBLE")
+        self.start(with_window=True, discover_backend=True)
+        self.load()
+        self.window.open_analysis.click()
+        panel = self.window.inspection
+        self.wait(lambda: panel.analysis is not None)
+        self.assertGreater(len(panel.response_lines[0][-1].getData()[0]), 0)
+        self.assertEqual(len(panel.poles.getData()[0]), 6)
+        for graph, expected_y in ((panel.magnitude, [-6, 6]), (panel.phase, [-0.5, 0.5])):
+            np.testing.assert_allclose(graph.viewRange()[0], np.log10([20, 20_000]))
+            np.testing.assert_allclose(graph.viewRange()[1], expected_y)
+        np.testing.assert_equal(panel.response_lines[0][-1].getData()[1], 0)
+        panel.phase.setXRange(2, 3, padding=0)
+        np.testing.assert_allclose(panel.magnitude.viewRange()[0], [2, 3])
+        panel.reset_zoom.click()
+        np.testing.assert_allclose(panel.phase.viewRange()[0], np.log10([20, 20_000]))
+        self.play()
+        for _ in range(size // BLOCK_FRAMES):
+            self.pump(BLOCK_FRAMES)
+        self.wait(lambda: self.window.spectrum.shown is not None)
+        display = self.window.spectrum.shown
+        self.assertEqual(display.stamp.start_frame, 0)
+        rows = [64, 128]
+        columns = [0, 1]
+        self.assertEqual(display.original.frequencies_hz[64], 750.0)
+        np.testing.assert_allclose(display.original.magnitude_dbfs[rows, columns],
+                                   [0, 20 * np.log10(0.5)], atol=1e-10)
+        np.testing.assert_allclose(display.output.magnitude_dbfs[rows, columns],
+                                   display.original.magnitude_dbfs[rows, columns] - 12, atol=1e-10)
+        spectrum = self.window.spectrum
+        spectrum.mode.setCurrentText("Music")
+        self.assertIn("Waiting for 8192 playback frames", spectrum.detail.text())
+        self.assertTrue(spectrum.compensate.isEnabled())
+        self.assertIsNone(spectrum.wet.getData()[1])
+        for _ in range(size // BLOCK_FRAMES):
+            self.pump(BLOCK_FRAMES)
+        self.wait(lambda: spectrum.shown.music is not None)
+        music = spectrum.shown.music
+        np.testing.assert_allclose(music.original_db.max(axis=0), [0, 20 * np.log10(0.5)], atol=1e-10)
+        np.testing.assert_allclose(music.output_db.max(axis=0), music.original_db.max(axis=0) - 12,
+                                   atol=1e-10)
+        np.testing.assert_allclose(music.master_compensated_db.max(axis=0),
+                                   music.original_db.max(axis=0), atol=1e-10)
+        self.assertIsNotNone(spectrum.wet.getData()[1])
+        spectrum.mode.setCurrentText("Raw")
+        self.assertIsNotNone(spectrum.wet.getData()[1])
+
+    def test_music_and_master_comparison_render_only_supplied_arrays(self):
+        fake = FakeDSP("eq", "live_updates", "spectrum", "music_spectrum", "master_compensated_spectrum")
+        sf.write(self.path, np.tile(self.dry, (5, 1)), 48_000, subtype="FLOAT")
+        transport = self.start(fake, with_window=True)
+        self.load()
+        spectrum = self.window.spectrum
+        self.wait(lambda: spectrum.compensate.isEnabled())
+        self.assertEqual(spectrum.mode.currentText(), "Raw")
+        self.play()
+        for _ in range(8):
+            self.pump(BLOCK_FRAMES)
+        self.wait(lambda: spectrum.shown is not None and spectrum.shown.music is not None)
+        self.assertEqual(fake.music[0].calls[0], (0, -12.0))
+        self.assertEqual(fake.music[0].config.bands_per_octave, 12)
+        self.assertEqual(fake.music[0].config.smoothing_ms, 150)
+        self.assertEqual(fake.comparisons[0], -12.0)
+
+        spectrum.compensate.click()
+        self.assertTrue((spectrum.wet.getData()[1] == -8).all())
+        spectrum.mode.setCurrentText("Music")
+        self.assertIn("Band power", spectrum.graph.getPlotItem().getAxis("left").labelText)
+        np.testing.assert_array_equal(spectrum.wet.getData()[1], [-23, -23, -23])
+        spectrum.compensate.click()
+        np.testing.assert_array_equal(spectrum.wet.getData()[1], [-34, -34, -34])
+        spectrum.mode.setCurrentText("Music Bars")
+        self.assertTrue(spectrum.dry_bars.isVisible())
+        self.assertTrue(spectrum.wet_bars.isVisible())
+        expected = spectrum.MIN_DB * -1 - 30 + 10 * np.log10(3)
+        np.testing.assert_allclose(spectrum.dry_bars.opts["height"], [expected])
+        spectrum.difference.setChecked(True)
+        np.testing.assert_allclose(spectrum.delta.getData()[1], [-4])
+        spectrum.mode.setCurrentText("Music")
+        self.assertFalse(spectrum.dry_bars.isVisible())
+        self.assertTrue((self.pump(BLOCK_FRAMES) == 0.125).all())
+
+        spectrum.compensate.click()
+        transport.send("settings", EqualizerSettings(master_gain_db=-6))
+        self.wait(lambda: transport.state.snapshot.revision == 1)
+        for _ in range(13):
+            self.pump(BLOCK_FRAMES)
+        self.wait(lambda: spectrum.shown.music_transition and spectrum.shown.music is not None)
+        self.assertIsNone(fake.music[-1].calls[-1][1])
+        self.assertIsNone(spectrum.wet.getData()[1])
+        self.assertIn("steady gain", spectrum.detail.text())
+
+    def test_level_match_changes_only_the_listening_output_and_peak_meter_latches(self):
+        import student_dsp
+
+        tone = np.tile(np.sin(2 * np.pi * np.arange(BLOCK_FRAMES) / 64), 12)
+        dry = np.r_[0.5 * tone, 1.25 * tone]
+        sf.write(self.path, dry, 48_000, subtype="DOUBLE")
+        transport = self.start(student_dsp, with_window=True)
+        self.load()
+        window = self.window
+        window.spectrum.mode.setCurrentText("Music")
+        window.listening_tools.setChecked(True)
+        self.wait(lambda: window.level_match.isEnabled())
+        window.audition.setCurrentIndex(1)
+        window.level_match.setChecked(True)
+        self.wait(lambda: transport.state.match_audition and transport.state.audition_original)
+        self.play()
+        expected = (0.5 * 10 ** (-12 / 20) * tone[:BLOCK_FRAMES])[:, None]
+        for _ in range(8):
+            np.testing.assert_allclose(self.pump(BLOCK_FRAMES), expected, atol=1e-7)
+        self.wait(lambda: window.spectrum.shown and window.spectrum.shown.music is not None)
+        display = window.spectrum.shown
+        self.assertGreater(display.music.original_db.max(), display.music.output_db.max())
+        self.assertEqual(window.peak_meter.value(), -18)
+
+        window.level_match.setChecked(False)
+        self.wait(lambda: not transport.state.match_audition)
+        for _ in range(8):
+            self.pump(BLOCK_FRAMES)
+        self.wait(lambda: window.clip.isVisible())
+        self.assertEqual(window.peak_meter.value(), 0)
+        self.assertIn("+1.9 dBFS", window.peak.text())
+        transport.send("pause")
+        self.wait(lambda: transport.state.mode == "Paused")
+        window.clip.click()
+        self.assertFalse(window.clip.isVisible())
+
+    def test_builtin_and_saved_presets_recall_band_settings(self):
+        import student_dsp
+
+        path = str(Path(self.folder.name) / "presets.ini")
+        settings = QSettings(path, QSettings.Format.IniFormat)
+        transport = self.start(student_dsp, with_window=True, preset_settings=settings)
+        window = self.window
+        self.wait(window.presets.isEnabled)
+        window._fill_preset_menu()
+        next(action for action in window.preset_menu.actions() if action.text() == "60 Hz Notch").trigger()
+        self.wait(lambda: transport.state.settings.bands is not None
+                  and transport.state.settings.bands[0].kind == "notch")
+        self.wait(lambda: len(window._bands) == 1)
+        recorded = window._bands
+        with patch.object(QInputDialog, "getText", return_value=("Demo EQ", True)):
+            window._save_preset()
+        self.assertEqual(PresetStore(QSettings(path, QSettings.Format.IniFormat)).named()["Demo EQ"],
+                         recorded)
+        window.gains["master"].spin.setValue(-6)
+        window._fill_preset_menu()
+        next(action for action in window.preset_menu.actions() if action.text() == "Flat").trigger()
+        self.wait(lambda: transport.state.settings.bands is None)
+        next(action for action in window.preset_menu.actions() if action.text() == "Demo EQ").trigger()
+        self.wait(lambda: transport.state.settings.bands == recorded)
+        self.assertEqual(transport.state.settings.master_gain_db, -6)
+
+    def test_seven_band_editor_and_fir_layout(self):
+        import student_dsp
+
+        transport = self.start(student_dsp, with_window=True)
+        self.load()
+        self.wait(lambda: self.window.edit_bands.isVisible())
+        self.window.edit_bands.click()
+        panel = self.window.inspection
+        editor = panel.band_editor
+        for _ in range(4):
+            editor.add.click()
+        self.assertEqual(editor.table.rowCount(), 7)
+        self.assertFalse(editor.add.isEnabled())
+        for row, name in ((3, "butter_lowpass"), (4, "fir_highpass"),
+                          (5, "notch"), (6, "highpass")):
+            selector = editor.table.cellWidget(row, 1)
+            selector.setCurrentIndex(selector.findData(name))
+        editor.table.cellWidget(6, 0).setChecked(False)
+        editor.apply.click()
+        self.wait(lambda: panel.analysis is not None and len(panel.analysis.sections) == 7)
+        snapshot = transport.state.snapshot
+        self.assertEqual(snapshot.target_design.sos_counts, (1, 1, 1, 2, 0, 1, 0))
+        self.assertEqual(snapshot.target_design.latency_frames, 32)
+        self.assertEqual(panel.table.rowCount(), 71)
+        np.testing.assert_allclose(panel.analysis.sections[4].group_delay_ms, 32 / 48)
+        self.assertEqual(len(panel.analysis.sections[4].poles), 0)
+        editor.preset.click()
+        self.wait(lambda: transport.state.settings.bands is None
+                  and panel.analysis is not None and len(panel.analysis.sections) == 3)
+
+    def test_filter_faders_popouts_and_sidebar_stay_in_sync(self):
+        import student_dsp
+
+        transport = self.start(student_dsp, with_window=True)
+        self.load()
+        window = self.window
+        self.wait(lambda: window.add_band.isEnabled() and window.inspection.analysis is not None)
+        self.assertEqual(window.spectrum.mode.currentText(), "Raw")
+        self.assertFalse(window.sidebar.isVisible())
+        self.play()
+        for count in range(4, 8):
+            window.add_band.click()
+            self.wait(lambda: len(window._displayed_bands) == count)
+        self.assertFalse(window.add_band.isEnabled())
+        self.assertEqual(transport.state.mode, "Playing")
+
+        order = window._filter_order
+        frequencies = [transport.state.settings.bands[index].frequency_hz for index in order]
+        self.assertEqual(frequencies, sorted(frequencies))
+        position = order.index(6)
+        fader = window.faders[position]
+        fader.slider.setValue(6)
+        self.wait(lambda: transport.state.settings.bands[6].gain_db == 3)
+        fader.details.click()
+        detail_window, fields, detail = window.band_windows[6]
+        self.wait(lambda: detail.analysis is not None and detail.table.rowCount() == 1)
+        self.assertEqual(detail_window.windowTitle(), f"Band {position + 1} Filter")
+        self.assertEqual(len(detail.response_lines[0]), 1)
+        self.assertEqual(len(detail.poles.getData()[0]), 2)
+        fields.kind.setCurrentIndex(fields.kind.findData("lowpass"))
+        fields.frequency.setValue(300)
+        fields.apply.click()
+        self.wait(lambda: window._filter_order.index(6) != position)
+        new_position = window._filter_order.index(6)
+        fader = window.faders[new_position]
+        self.assertFalse(fader.adjusts_gain)
+        self.assertEqual(fader.spin.value(), 300)
+        self.assertEqual(detail_window.windowTitle(), f"Band {new_position + 1} Filter")
+        fader.slider.setSliderDown(True)
+        fader.slider.setValue(fader.slider.maximum() - 12)
+        self.wait(lambda: fields.band.frequency_hz > 8000)
+        self.assertEqual(window._filter_order.index(6), new_position)
+        fader.slider.setSliderDown(False)
+        self.wait(lambda: window._filter_order.index(6) == 6)
+        self.assertEqual(detail_window.windowTitle(), "Band 7 Filter")
+        fields.kind.setCurrentIndex(fields.kind.findData("fir_lowpass"))
+        fields.apply.click()
+        self.assertTrue(fields.notice.isVisible())
+        self.assertEqual(transport.state.settings.bands[6].kind, "lowpass")
+
+        window.sidebar_toggle.click()
+        self.assertTrue(window.sidebar.isVisible())
+        self.assertEqual(window.sidebar.count.text(), "7 / 7")
+        window.sidebar.expand.click()
+        self.assertIs(window.sidebar.parentWidget(), window.analysis_window)
+        self.assertEqual(window.inspection.tabs.currentIndex(), 0)
+        self.assertTrue(window.analysis_window.isVisible())
+        self.wait(lambda: window.inspection.analysis is not None
+                  and len(window.inspection.analysis.sections) == 7)
+        self.assertEqual(len(window.inspection.response_lines[0]), 8)
+        self.assertIn("7 filters", window.inspection.status.text())
+        window.analysis_window.close()
+        self.assertFalse(window.analysis_window.isVisible())
+        self.assertTrue(window.sidebar.isVisible())
+        self.assertIsNot(window.sidebar.parentWidget(), window.analysis_window)
+        fields.remove.click()
+        self.wait(lambda: window.add_band.isEnabled() and len(window._displayed_bands) == 6)
+        self.assertNotIn(6, window.band_windows)
+
+    def test_looped_audition_wraps_and_keeps_both_spectra(self):
+        fake = FakeDSP("eq", "spectrum", "music_spectrum")
+        sf.write(self.path, np.tile(self.dry, (3, 1)), 48_000, subtype="FLOAT")
+        transport = self.start(fake, with_window=True)
+        self.load()
+        self.window.spectrum.mode.setCurrentText("Music")
+        start, end = BLOCK_FRAMES, 11 * BLOCK_FRAMES
+        transport.send("loop", (start, end))
+        self.wait(lambda: transport.state.loop == (start, end))
+        self.play()
+        stream = self.outputs[-1]
+        transport.send("audition", True)
+        self.wait(lambda: transport.state.audition_original)
+        for _ in range(8):
+            self.pump(BLOCK_FRAMES)
+        self.wait(lambda: self.window.spectrum.shown is not None
+                  and self.window.spectrum.shown.music is not None)
+        spectrum = self.window.spectrum
+        spectrum.difference.setChecked(True)
+        np.testing.assert_array_equal(spectrum.delta.getData()[1], [-4] * 3)
+        for _ in range(2):
+            self.pump(BLOCK_FRAMES)
+        self.assertEqual(transport.state.position, end)
+        np.testing.assert_array_equal(stream.pump(BLOCK_FRAMES), self.dry[start:start + BLOCK_FRAMES])
+        self.wait(lambda: transport.state.position == start + BLOCK_FRAMES)
+        self.assertTrue(stream.active)
+        self.assertEqual(len(self.outputs), 1)
+
+    def test_fir_audition_aligns_original_with_filter_delay(self):
+        import student_dsp
+
+        source = np.zeros((2 * BLOCK_FRAMES, 1))
+        source[200, 0] = 1
+        sf.write(self.path, source, 48_000, subtype="DOUBLE")
+        transport = self.start(student_dsp)
+        self.load()
+        settings = EqualizerSettings(master_gain_db=0, bands=(
+            BandSettings(0, 6000, None, "fir_lowpass", taps=65),
+        ))
+        transport.send("settings", settings)
+        self.wait(lambda: transport.state.snapshot is not None
+                  and transport.state.snapshot.target_settings == settings)
+        transport.send("audition", True)
+        self.play()
+        original = self.pump(BLOCK_FRAMES)[:, 0]
+        self.assertEqual(int(np.argmax(original)), 232)
+        self.assertEqual(float(original.sum()), 1)
+        transport.send("stop")
+        transport.send("audition", False)
+        self.wait(lambda: transport.state.mode == "Stopped")
+        self.play()
+        processed = self.pump(BLOCK_FRAMES)[:, 0]
+        self.assertEqual(int(np.argmax(processed)), 232)
+        taps = transport.state.snapshot.target_design.fir_taps[0]
+        np.testing.assert_allclose(processed[200:265], taps, atol=1e-7)
+
+    def test_music_window_config_and_seekable_test_sources(self):
+        import student_dsp
+
+        transport = self.start(student_dsp, with_window=True)
+        self.window.source.setCurrentText("Pink noise")
+        self.wait(lambda: transport.state.info is not None and transport.state.info.name == "Pink noise")
+        self.assertIsNone(transport.state.info.path)
+        self.assertFalse(self.window.export.isEnabled())
+        spectrum = self.window.spectrum
+        spectrum.mode.setCurrentText("Music")
+        spectrum.fft_size.setCurrentIndex(spectrum.fft_size.findData(16384))
+        spectrum.averaging.setCurrentIndex(spectrum.averaging.findData(500))
+        self.play()
+        for _ in range(16):
+            self.pump(BLOCK_FRAMES)
+        self.wait(lambda: spectrum.shown is not None and spectrum.shown.music is not None)
+        self.assertEqual(spectrum.shown.music_config.fft_size, 16384)
+        self.assertEqual(spectrum.shown.music_config.smoothing_ms, 500)
+        self.window.source.setCurrentText("Sine sweep")
+        self.wait(lambda: transport.state.info.name == "Sine sweep")
+        transport.send("seek", 48_000)
+        self.wait(lambda: transport.state.position == 48_000)
+
+    def test_bad_output_shape_stops_and_original_requires_explicit_selection(self):
+        fake = FakeDSP("eq", malformed=True)
+        transport = self.start(fake)
+        self.load()
+        transport.send("play")
+        self.wait(lambda: transport.state.error)
+        self.assertIn("shape", transport.state.message)
+        self.assertTrue(transport.state.processed)
+        self.assertFalse(self.outputs)
+        transport.send("processed", False)
+        self.wait(lambda: not transport.state.processed)
+        self.play()
+        np.testing.assert_array_equal(self.pump(BLOCK_FRAMES), self.dry[:BLOCK_FRAMES])
+
+    def test_rejected_settings_restore_controls_without_resetting(self):
+        fake = FakeDSP("eq")
+        transport = self.start(fake, with_window=True)
+        self.load()
+        self.wait(lambda: transport.state.snapshot is not None
+                  and self.window.gains["bass"].isEnabled())
+        self.window.gains["bass"].spin.setValue(11)
+        self.wait(lambda: "Test settings rejected" in self.window.backend.full_text)
+        self.assertEqual(self.window.gains["bass"].spin.value(), 0)
+        self.assertEqual(transport.state.snapshot.revision, 0)
+        self.assertEqual(fake.engines[0].calls.count("reset"), 1)
+
+    def test_underrun_resets_at_consumed_position_and_shutdown_closes_device(self):
+        fake = FakeDSP("eq")
+        transport = self.start(fake)
+        self.load()
+        self.play()
+        self.pump(BLOCK_FRAMES)
+        first = self.outputs[-1]
+        silent = first.pump(BLOCK_FRAMES, underflow=True)
+        self.assertFalse(silent.any())
+        self.wait(lambda: len(self.outputs) == 2 and self.outputs[-1].active)
+        self.assertTrue(first.closed)
+        self.assertEqual(transport.state.position, BLOCK_FRAMES)
+        self.assertEqual(fake.engines[0].calls.count("reset"), 2)
+        transport.close()
+        transport.thread.join(3)
+        self.assertTrue(self.outputs[-1].closed)
+
+    def test_export_measures_complete_render_and_rerenders_after_clipping(self):
+        fake = FakeDSP("eq", "levels")
+        fake.clipping = True
+        transport = self.start(fake)
+        self.load()
+        self.wait(lambda: transport.state.snapshot is not None)
+        destination = self.path.with_name("out.wav")
+        transport.send("export", destination)
+        self.wait(lambda: not transport.export_results.empty())
+        clipping = transport.export_results.get_nowait()
+        self.assertTrue(clipping.clipping, clipping.error)
+        self.assertFalse(destination.exists())
+        self.assertEqual(fake.measured[0][1].shape, self.dry.shape)
+        self.assertNotEqual(fake.measured[0][0], fake.engines[0].owner)
+        fake.clipping = False
+        request = replace(clipping.request, settings=EqualizerSettings(master_gain_db=-15))
+        transport.send("export_request", request)
+        self.wait(lambda: not transport.export_results.empty())
+        result = transport.export_results.get_nowait()
+        self.assertEqual(result.error, "")
+        self.assertFalse(result.clipping)
+        self.assertEqual(len(fake.engines), 3)
+        self.assertEqual(fake.engines[2].current.target_settings.master_gain_db, -15)
+        self.assertEqual(fake.engines[0].current.target_settings.master_gain_db, -12)
+        self.assertEqual(sf.info(destination).subtype, "PCM_24")
+        rendered, rate = sf.read(destination, always_2d=True)
+        self.assertEqual(rate, 48_000)
+        self.assertEqual(rendered.shape, self.dry.shape)
+        self.assertTrue((rendered == 0.125).all())
+
+    def test_adapter_rejects_invalid_capability_declaration(self):
+        with self.assertRaisesRegex(DSPProcessingError, "Live updates require EQ"):
+            Backend(FakeDSP("live_updates"))
+
+
+if __name__ == "__main__":
+    unittest.main()
