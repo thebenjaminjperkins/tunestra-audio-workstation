@@ -774,6 +774,66 @@ class ApplicationTest(unittest.TestCase):
         self.assertEqual(window.preset_store.settings.value("appearance/theme"), "sketched")
         self.assertFalse(popup.grab().isNull())
 
+    def test_phosphor_scope_uses_consumed_audio_and_holds_when_frozen(self):
+        sf.write(self.path, np.tile(self.dry, (4, 1)), 48_000, subtype="FLOAT")
+        transport = self.start(with_window=True)
+        self.load()
+        window = self.window
+        panel = window.spectrum
+        window.palette_actions["retro_crt"].trigger()
+        self.assertEqual(panel.mode.findText("Contour Study"), -1)
+        panel.mode.setCurrentText("Phosphor Scope")
+        self.wait(lambda: panel.scope.channels == 2 and panel.is_scope)
+        self.play()
+        self.pump(BLOCK_FRAMES)
+        self.wait(lambda: bool(panel.scope.traces))
+        first = panel.scope.traces[-1]
+        np.testing.assert_array_equal(first, self.dry[:BLOCK_FRAMES])
+        self.assertFalse(first.flags.writeable)
+        panel.freeze.setChecked(True)
+        for _ in range(4):
+            self.pump(BLOCK_FRAMES)
+        self.wait(lambda: panel.result.scope is not first)
+        self.assertIs(panel.scope.traces[-1], first)
+        panel.freeze.setChecked(False)
+        self.assertIs(panel.scope.traces[-1], panel.result.scope)
+        self.assertFalse(panel.scope.grab().isNull())
+
+        mono = self.path.with_name("mono.wav")
+        sf.write(mono, self.dry[:, 0], 48_000, subtype="FLOAT")
+        transport.send("load", mono)
+        self.wait(lambda: panel.scope.channels == 1 and not panel.scope.traces)
+        self.play()
+        self.pump(BLOCK_FRAMES)
+        self.wait(lambda: bool(panel.scope.traces))
+        self.assertEqual(panel.scope.traces[-1].shape[1], 1)
+        self.assertIn("Mono waveform", panel.caption.full_text)
+
+    def test_contour_study_draws_recent_spectrum_and_clears_when_seeking(self):
+        import student_dsp
+
+        sf.write(self.path, np.tile(self.dry, (5, 1)), 48_000, subtype="FLOAT")
+        transport = self.start(student_dsp, with_window=True)
+        self.load()
+        window = self.window
+        panel = window.spectrum
+        window.palette_actions["sketched"].trigger()
+        self.assertEqual(panel.mode.findText("Phosphor Scope"), -1)
+        panel.mode.setCurrentText("Contour Study")
+        self.play()
+        for _ in range(17):
+            self.pump(BLOCK_FRAMES)
+        self.wait(lambda: len(panel.contour.ridges) >= 2)
+        self.assertGreater(float(np.ptp(panel.contour.ridges[-1][1])), .1)
+        self.assertFalse(panel.contour.grab().isNull())
+        transport.send("pause")
+        self.wait(lambda: transport.state.mode == "Paused")
+        transport.send("seek", 0)
+        self.wait(lambda: not panel.contour.ridges)
+        window.palette_actions["classic"].trigger()
+        self.assertEqual(panel.mode.findText("Contour Study"), -1)
+        self.assertEqual(panel.mode.currentText(), "Raw")
+
     def test_retro_cursor_repaint_restores_the_original_frame(self):
         self.start(with_window=True, with_device=False)
         window = self.window

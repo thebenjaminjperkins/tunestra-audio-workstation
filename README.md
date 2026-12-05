@@ -68,9 +68,9 @@ Choose **Spectrogram** in the spectrum dropdown for a 12-second scrolling view. 
 
 Choose **Theme → Northern Lights** for a night-sky palette and the **Aurora** view. Bass sweeps the curtains, mids broaden the glow, and treble lights up the folds. Sustained sound builds the glow gradually, and sudden hits send smaller ripples through the sky. Aurora uses the processed signal when available and the original during original-only playback.
 
-Choose **Theme → Retro CRT** for an instrument-panel dashboard with raised keys, recessed readouts, and fader caps. The visualizer sits behind curved glass in the spectrum views and Spectrogram. Green highlights bloom like phosphor, and fine scanlines follow the display scale.
+Choose **Theme → Retro CRT** for raised keys, recessed readouts, and curved glass. Its **Phosphor Scope** plots the audible stereo waveform with left on the horizontal axis and right on the vertical axis. A mono source shows a rolling time waveform. The trace leaves a short phosphor trail.
 
-Choose **Theme → Sketched** for softly textured off-white paper, muted graphite outlines and traces, and a shaded graphite Spectrogram.
+Choose **Theme → Sketched** for softly textured off-white paper, muted graphite, and a shaded Spectrogram. In **Contour Study**, each new ridge follows the measured spectrum from bass to treble. Older ridges fade into the page.
 
 The spectrum dropdown keeps the measurement views available in every theme. **Theme → Classic** returns to the original palette. The app remembers the selected theme.
 

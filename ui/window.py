@@ -99,6 +99,7 @@ class MainWindow(QMainWindow):
         self.analysis_window.finished.connect(self._restore_sidebar)
         self.inspection.band_editor.apply_bands.connect(self._apply_bands)
         self.spectrum.music_config_changed.connect(lambda config: self.transport.send("music_config", config))
+        self.spectrum.scope_requested.connect(lambda enabled: self.transport.send("scope", enabled))
 
         self.settings_timer = QTimer(self, singleShot=True, interval=45)
         self.settings_timer.timeout.connect(self._send_settings)
@@ -536,7 +537,7 @@ class MainWindow(QMainWindow):
         self.music_transport.hide()
 
     def _show_music_transport(self, state):
-        available = not self.spectrum.is_aurora and (
+        available = not self.spectrum.is_signature and (
             self.spectrum.is_music or state.loop is not None
             or state.audition_original or state.match_audition or state.live
         )

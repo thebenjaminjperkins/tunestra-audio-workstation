@@ -17,6 +17,7 @@ from audio.analysis import grouped_music_spectrum
 from ui.aurora import AuroraView
 from ui.crt import CrtDisplay
 from ui.spectrogram import SpectrogramView
+from ui.signature_views import ContourStudy, PhosphorScope
 from ui.widgets import ElidedLabel, Panel, fit_response_y, frequency_text, label, ordered_filters, save_path
 from contracts import EqualizerSettings, FILTER_TYPES, GAIN_FILTERS, MusicSpectrumConfig, SpectrumConfig
 
@@ -77,6 +78,8 @@ class SpectrumPanel(Panel):
     MIN_DB = -120
     MAX_DB = 12
     music_config_changed = Signal(object)
+    scope_requested = Signal(bool)
+    SIGNATURES = {theme.NORTHERN_LIGHTS: "Aurora", theme.RETRO_CRT: "Phosphor Scope", theme.SKETCHED: "Contour Study"}
     FREQUENCY_VIEWS = (
         ("Full range", None), ("Bass", (20, 250)), ("Mids", (250, 4000)),
         ("Treble", (4000, 20_000)), ("Custom", None),
@@ -206,6 +209,10 @@ class SpectrumPanel(Panel):
         self.spectrogram.cursor_changed.connect(self.frequency_cursor.setText)
         self.aurora = AuroraView()
         screen_layout.addWidget(self.aurora, 1)
+        self.scope = PhosphorScope()
+        screen_layout.addWidget(self.scope, 1)
+        self.contour = ContourStudy()
+        screen_layout.addWidget(self.contour, 1)
         self.delta_graph = plot("Processed − original", "dB", frequency=True, legend=False)
         self.delta_graph.setFixedHeight(132)
         self.delta_graph.setYRange(-24, 24, padding=0)
@@ -259,6 +266,7 @@ class SpectrumPanel(Panel):
         self._mode_changed()
 
     def format(self, rate, channels):
+        self.scope.set_channels(channels)
         self.channel.blockSignals(True)
         self.channel.clear()
         self.channel.addItems(["Mono"] if channels == 1 else ["Left", "Right"])
@@ -348,16 +356,25 @@ class SpectrumPanel(Panel):
         self._group_input = self._group_output = None
         self.spectrogram.reset_history()
         self.aurora.reset_audio()
+        self.scope.clear()
+        self.contour.clear()
         self._redraw()
 
     def update_display(self, result):
-        if result.original is not None or result.music is not None or result.music_error:
+        if result.original is not None or result.music is not None or result.music_error or result.scope is not None:
             self.result = result
             if not self.freeze.isChecked():
                 self.spectrogram.append(result)
-                if self.is_aurora:
-                    self.aurora.feed(result, self._processed_available)
+                self._feed_signature(result)
             self._redraw()
+
+    def _feed_signature(self, result):
+        if self.is_aurora:
+            self.aurora.feed(result, self._processed_available)
+        elif self.is_scope and result.scope is not None:
+            self.scope.feed(result.scope)
+        elif self.is_contour:
+            self.contour.feed(result, self._processed_available)
 
     def capabilities(self, caps, processed):
         if processed != self._processed_available:
@@ -375,7 +392,7 @@ class SpectrumPanel(Panel):
         compare = "master_compensated_spectrum" in self._capabilities
         self.original.setEnabled(available)
         self.processed.setEnabled(processed)
-        self.freeze.setEnabled(available or (self.is_aurora and "music_spectrum" in self._capabilities))
+        self.freeze.setEnabled(available or self.is_scope or (self.is_signature and "music_spectrum" in self._capabilities))
         self.channel.setEnabled(available and self.channel.count() > 1)
         self.spectrogram_signal.model().item(1).setEnabled(processed)
         self.spectrogram_signal.setEnabled(self.is_spectrogram and processed)
@@ -393,23 +410,26 @@ class SpectrumPanel(Panel):
 
     def _mode_changed(self, *_):
         music = self.is_music
-        if not self.is_aurora:
+        if not self.is_signature:
             self._prior_mode = self.mode.currentText()
         self.music_controls.setVisible(music)
         self.spectrogram_controls.setVisible(self.is_spectrogram)
-        analytical = not self.is_aurora
+        analytical = not self.is_signature
         self.display_heading.setText("SPECTRUM" if analytical else "VISUALIZER")
         self.frequency_tools.setVisible(analytical)
         self.graph.setVisible(analytical and not self.is_spectrogram)
         self.spectrogram.setVisible(self.is_spectrogram)
         self.aurora.setVisible(self.is_aurora)
+        self.scope.setVisible(self.is_scope)
+        self.contour.setVisible(self.is_contour)
+        self.scope_requested.emit(self.is_scope)
         self.trace_controls.setVisible(analytical)
         self.original.setVisible(analytical and not self.is_spectrogram)
         self.processed.setVisible(analytical and not self.is_spectrogram)
         self.compensate.setVisible(analytical)
         self.channel.setVisible(analytical)
-        if self.is_aurora and self.result is not None:
-            self.aurora.feed(self.result, self._processed_available)
+        if self.result is not None and not self.freeze.isChecked():
+            self._feed_signature(self.result)
         self.frequency_cursor.setText("— Hz")
         self.graph.setLabel("left", "Band power (dB)" if music else "Amplitude (dBFS)")
         self.dry.setPen(pg.mkPen(self.palette_spec.original, width=1 if music else 2,
@@ -444,21 +464,23 @@ class SpectrumPanel(Panel):
         for cursor in self.cursors:
             cursor.setPen(palette.muted)
 
-        aurora_index = self.mode.findText("Aurora")
+        signature = self.SIGNATURES.get(palette)
+        old_signature = self.SIGNATURES.get(previous)
         with QSignalBlocker(self.mode):
-            if palette is theme.NORTHERN_LIGHTS:
-                if aurora_index < 0:
-                    self.mode.addItem("Aurora")
-                if previous is not palette:
-                    self.mode.setCurrentText("Aurora")
-            elif aurora_index >= 0:
-                if self.is_aurora:
+            if old_signature and old_signature != signature:
+                if self.mode.currentText() == old_signature:
                     self.mode.setCurrentText(self._prior_mode)
-                self.mode.removeItem(aurora_index)
+                self.mode.removeItem(self.mode.findText(old_signature))
+            if signature and self.mode.findText(signature) < 0:
+                self.mode.addItem(signature)
+                if palette is theme.NORTHERN_LIGHTS:
+                    self.mode.setCurrentText(signature)
         self._mode_changed()
 
     def _freeze(self, enabled):
         self.aurora.set_frozen(enabled)
+        if not enabled and self.result is not None:
+            self._feed_signature(self.result)
         self._redraw()
 
     @property
@@ -472,6 +494,18 @@ class SpectrumPanel(Panel):
     @property
     def is_aurora(self):
         return self.mode.currentText() == "Aurora"
+
+    @property
+    def is_scope(self):
+        return self.mode.currentText() == "Phosphor Scope"
+
+    @property
+    def is_contour(self):
+        return self.mode.currentText() == "Contour Study"
+
+    @property
+    def is_signature(self):
+        return self.mode.currentText() in self.SIGNATURES.values()
 
     def _spectrogram_signal_changed(self, *_):
         self._update_availability()
@@ -492,6 +526,19 @@ class SpectrumPanel(Panel):
             self.delta_graph.hide()
             self.caption.set_full_text("Bass moves the curtains · Mids lift the glow · Treble lights the folds")
             self.detail.clear()
+            return
+        if self.is_scope or self.is_contour:
+            self.delta_graph.hide()
+            if self.is_scope:
+                self.caption.set_full_text("Stereo X–Y · Left × Right · Auto scale" if self.scope.channels == 2
+                                           else "Mono waveform · Up to 40 ms · Auto scale")
+                ready = bool(self.scope.traces)
+            else:
+                self.caption.set_full_text("Spectrum history · Bass to treble, left to right · Newest ridge in front")
+                ready = bool(self.contour.ridges)
+            self.detail.setText("" if ready else "Waiting for audio")
+            self.detail.setToolTip("")
+            self.detail.setStyleSheet("")
             return
         if self.is_spectrogram:
             self._redraw_spectrogram(display)

@@ -569,6 +569,9 @@ class Transport:
         self._level_matcher.reset()
         self._publish(match_audition=bool(enabled))
 
+    def _cmd_scope(self, enabled):
+        self.analysis.scope_enabled = enabled
+
     def _cmd_music_config(self, config):
         if ("configurable_music" in self.state.capabilities and isinstance(config, MusicSpectrumConfig)
                 and config.fft_size in (8192, 16384, 32768)

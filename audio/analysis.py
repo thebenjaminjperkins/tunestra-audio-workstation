@@ -44,6 +44,7 @@ class Display:
     comparison_error: str = ""
     music_error: str = ""
     music_config: MusicSpectrumConfig = MusicSpectrumConfig()
+    scope: np.ndarray | None = None
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,7 @@ class AnalysisWorker:
         self.backend = backend
         self.config = SpectrumConfig()
         self.music_config = MusicSpectrumConfig()
+        self.scope_enabled = False
         self._music_analyzer = None
         self.audio = deque(maxlen=24)
         self.request = None
@@ -81,7 +83,7 @@ class AnalysisWorker:
         self.inspection = None
 
     def consume(self, notice):
-        if self.backend.capabilities.intersection(("levels", "spectrum", "music_spectrum")):
+        if self.scope_enabled or self.backend.capabilities.intersection(("levels", "spectrum", "music_spectrum")):
             self.audio.append(notice)
             self.wake.set()
 
@@ -159,7 +161,7 @@ class AnalysisWorker:
                 refresh_due = last_display is None or end - last_display >= stamp.sample_rate / 24
                 # Publish the first full window even if a partial level update just ran.
                 first_window = (spectrum_ready and not showed_spectrum) or (music_ready and not showed_music)
-                if first_window or (refresh_due and (spectrum_ready or music_ready or has_levels)):
+                if first_window or (refresh_due and (spectrum_ready or music_ready or has_levels or self.scope_enabled)):
                     self._display(history, length, end, spectrum_ready, music_ready, music_config)
                     last_display = end
                     showed_spectrum = spectrum_ready
@@ -222,11 +224,16 @@ class AnalysisWorker:
                 levels = self.backend.measure_levels(samples)
             except Exception as exc:
                 errors.append(f"Levels: {exc}")
+        scope = None
+        if self.scope_enabled:
+            scope_size = min(size, max(1, round(stamp.sample_rate * .04)))
+            scope = self._collect(history, scope_size, "playback")
         if stamp.generation == self.active_generation:
             self.display = Display(
                 stamp, original, output, levels, transition, " · ".join(errors),
                 compensated=compensated, music=music, music_transition=music_transition,
                 comparison_error=comparison_error, music_error=music_error, music_config=music_config,
+                scope=scope,
             )
 
     def _music_display(self, history, block, end, master_gain_db, config):
