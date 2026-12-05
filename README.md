@@ -58,7 +58,7 @@ Choose **Spectrogram** in the spectrum dropdown for a 12-second scrolling view. 
 
 Choose **Theme → Northern Lights** for a night-sky palette across the app and an **Aurora** view. The curtains in Aurora respond to bass, midrange, and treble energy measured from the processed signal, or from the original signal during original-only playback.
 
-Choose **Theme → Retro CRT** for an instrument-panel dashboard with raised keys, recessed readouts, and fader caps. The visualizer sits behind curved glass and scanlines in every view, including Spectrogram and Aurora.
+Choose **Theme → Retro CRT** for an instrument-panel dashboard with raised keys, recessed readouts, and fader caps. The visualizer sits behind curved glass in every view, including Spectrogram and Aurora. Green highlights bloom like phosphor, and fine scanlines follow the display scale.
 
 The spectrum dropdown keeps the measurement views available in every theme. **Theme → Classic** returns to the original palette. The app remembers the selected theme.
 

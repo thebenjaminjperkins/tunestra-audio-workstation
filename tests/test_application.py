@@ -639,13 +639,19 @@ class ApplicationTest(unittest.TestCase):
         window.palette_actions["classic"].trigger()
         self.assertEqual(panel.mode.currentText(), "Music Bars")
 
-    def test_retro_cursor_repaint_matches_a_fresh_frame(self):
+    def test_retro_cursor_repaint_restores_the_original_frame(self):
         self.start(with_window=True, with_device=False)
         window = self.window
         panel = window.spectrum
         window.palette_actions["retro_crt"].trigger()
         cursor = panel.cursors[0]
         QApplication.processEvents()
+        area = panel.screen.rect().translated(panel.screen.mapTo(window, QPoint()))
+        capture = window.screen().grabWindow
+        args = (window.winId(), area.x(), area.y(), area.width(), area.height())
+        original = capture(*args)
+        if original.isNull():
+            self.skipTest("The Qt platform does not support capturing the live backing store")
         for position in (1.55, 1.76, 2.02, 2.29, 2.88, 3.08, 3.58, 4.08):
             cursor.setValue(position)
             cursor.show()
@@ -653,12 +659,7 @@ class ApplicationTest(unittest.TestCase):
         cursor.hide()
         QTest.qWait(25)
 
-        area = panel.screen.rect().translated(panel.screen.mapTo(window, QPoint()))
-        painted = window.screen().grabWindow(window.winId(), area.x(), area.y(), area.width(), area.height())
-        if painted.isNull():
-            self.skipTest("The Qt platform does not support capturing the live backing store")
-        fresh = window.grab(area)
-        self.assertTrue(painted.toImage() == fresh.toImage(), "The live frame contains stale cursor pixels")
+        self.assertTrue(capture(*args).toImage() == original.toImage(), "The live frame contains stale cursor pixels")
 
     def test_level_match_changes_only_the_listening_output_and_peak_meter_latches(self):
         import student_dsp

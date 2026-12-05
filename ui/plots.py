@@ -522,12 +522,13 @@ class SpectrumPanel(Panel):
 
         channel = max(0, self.channel.currentIndex())
         show_delta = music_mode and self.difference.isEnabled() and self.difference.isChecked()
+        antialias = self.palette_spec is theme.RETRO_CRT
         self.delta_graph.setVisible(show_delta)
         if show_delta and dry is not None and wet is not None and not transition:
             original_db, output_db = dry[1][:, channel], wet[1][:, channel]
             measurable = (original_db > cfg.floor_db + 20) & (output_db > cfg.floor_db)
             difference = np.where(measurable, output_db - original_db, np.nan)
-            self.delta.setData(dry[0], difference, connect="finite")
+            self.delta.setData(dry[0], difference, connect="finite", antialias=antialias)
             bound = max(24, float(np.max(np.abs(difference[measurable]), initial=0)) + 1)
             self.delta_graph.setYRange(-bound, bound, padding=0)
         else:
@@ -554,7 +555,7 @@ class SpectrumPanel(Panel):
                              height=np.maximum(0, values - self.MIN_DB))
                 bars.show()
             else:
-                item.setData(frequencies, values)
+                item.setData(frequencies, values, antialias=antialias)
             over |= bool((values > self.MAX_DB).any() or (values < self.MIN_DB).any())
         if over:
             details.append("Spectrum exceeds plot range")

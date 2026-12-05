@@ -1,7 +1,7 @@
 """CRT optics and pointer correction for the visualizer glass."""
 import numpy as np
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QImage, QLinearGradient, QMouseEvent, QPainter, QPixmap, QWheelEvent
+from PySide6.QtGui import QColor, QImage, QLinearGradient, QMouseEvent, QPainter, QPixmap, QRadialGradient, QWheelEvent
 from PySide6.QtWidgets import QApplication, QGraphicsEffect
 
 
@@ -21,10 +21,8 @@ class CrtDisplay(QGraphicsEffect):
         self._lens_size = None
         self._routing = False
         self._drag_from_surface = False
-        self._scanlines = QPixmap(1, 4)
-        self._scanlines.fill(Qt.GlobalColor.transparent)
-        with QPainter(self._scanlines) as painter:
-            painter.fillRect(0, 3, 1, 1, QColor(0, 0, 0, 34))
+        self._scanline_ratio = None
+        self._glass = None
         self.setEnabled(False)
 
     def _source_coordinates(self, x, y):
@@ -44,6 +42,54 @@ class CrtDisplay(QGraphicsEffect):
         self._frame = np.empty((height, width), dtype=np.uint32)
         self._lens_size = (width, height)
 
+    def _build_scanlines(self, ratio):
+        # Build the beam pattern at device resolution to keep lines even at fractional display scales.
+        width, height = max(3, round(3 * ratio)), max(3, round(4 * ratio))
+        tile = QImage(width, height, QImage.Format.Format_ARGB32_Premultiplied)
+        phase = (np.arange(height) + .5) / height
+        beam_shadow = 3 + 39 * np.exp(-.5 * ((phase - .77) / .13) ** 2)
+        aperture_shadow = 4 * (np.arange(width) * 3 // width == 2)
+        pixels = np.frombuffer(tile.bits(), dtype=np.uint32).reshape(height, width)
+        pixels[:] = (beam_shadow[:, None] + aperture_shadow).astype(np.uint32) << 24
+        self._scanlines = QPixmap.fromImage(tile)
+        self._scanlines.setDevicePixelRatio(ratio)
+        self._scanline_ratio = ratio
+
+    @staticmethod
+    def _build_glass():
+        glass = QImage(320, 160, QImage.Format.Format_ARGB32_Premultiplied)
+        glass.fill(Qt.GlobalColor.transparent)
+        bounds = QRectF(-1, -1, 2, 2)
+        with QPainter(glass) as painter:
+            painter.translate(glass.width() / 2, glass.height() / 2)
+            painter.scale(glass.width() / 2, glass.height() / 2)
+            falloff = QRadialGradient(QPointF(0, 0), 1.4)
+            falloff.setColorAt(.47, QColor(0, 0, 0, 0))
+            falloff.setColorAt(.78, QColor(0, 0, 0, 24))
+            falloff.setColorAt(1, QColor(0, 0, 0, 96))
+            painter.fillRect(bounds, falloff)
+            reflection = QLinearGradient(-1, -1, .24, .80)
+            reflection.setColorAt(0, QColor(211, 220, 183, 30))
+            reflection.setColorAt(.22, QColor(183, 209, 171, 13))
+            reflection.setColorAt(.63, QColor(183, 209, 171, 0))
+            reflection.setColorAt(1, QColor(183, 209, 171, 0))
+            painter.fillRect(bounds, reflection)
+        return glass
+
+    @staticmethod
+    def _phosphor_bloom(screen):
+        # Pick out the green phosphor in a small buffer, leaving neutral rulers and text sharp.
+        thumbnail = screen.scaled(max(1, screen.width() // 3), max(1, screen.height() // 3),
+                                  Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        rgb = np.frombuffer(thumbnail.bits(), dtype=np.uint32)
+        red = ((rgb >> 16) & 255).astype(np.int16)
+        green = ((rgb >> 8) & 255).astype(np.int16)
+        blue = (rgb & 255).astype(np.int16)
+        glow = np.clip(green - np.maximum(red, blue) - 8, 0, 38).astype(np.uint32)
+        rgb[:] = 0xff000000 | ((glow // 2) << 16) | (glow << 8) | (glow // 3)
+        return thumbnail.scaled(max(1, thumbnail.width() // 2), max(1, thumbnail.height() // 2),
+                                Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+
     def draw(self, painter):
         pixmap = self.sourcePixmap(Qt.CoordinateSystem.LogicalCoordinates, mode=self.PixmapPadMode.NoPad)
         if pixmap.isNull():
@@ -61,14 +107,19 @@ class CrtDisplay(QGraphicsEffect):
         # All lens indices are bounded. Clip mode avoids NumPy allocating a temporary output.
         np.take(self._source, self._lens, out=self._frame, mode="clip")
         screen = QImage(self._frame.data, width, height, width * 4, QImage.Format.Format_RGB32)
+        ratio = pixmap.devicePixelRatio()
+        if ratio != self._scanline_ratio:
+            self._build_scanlines(ratio)
+        if self._glass is None:
+            self._glass = self._build_glass()
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         painter.drawImage(bounds, screen)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+        painter.drawImage(bounds, self._phosphor_bloom(screen))
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
         painter.drawTiledPixmap(bounds, self._scanlines)
-        reflection = QLinearGradient(bounds.topLeft(), QPointF(bounds.width() * .62, bounds.height() * .73))
-        reflection.setColorAt(0, QColor(184, 218, 151, 24))
-        reflection.setColorAt(.6, QColor(184, 218, 151, 0))
-        painter.fillRect(bounds, reflection)
+        painter.drawImage(bounds, self._glass)
         painter.restore()
 
     def source_point(self, point):
