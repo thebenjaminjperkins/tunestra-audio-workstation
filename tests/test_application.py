@@ -60,7 +60,8 @@ class ApplicationTest(unittest.TestCase):
         self.system_audio = FakeSystemAudio(output if with_system_audio else None, fail=system_audio_fails)
         backend = None if discover_backend else Backend(fake)
         self.transport = Transport(backend, stream_factory=output, system_audio=self.system_audio,
-                                   device_provider=lambda: ((4, "Test Stereo"),) if with_device else ())
+                                   device_provider=lambda: ((4, "Test Stereo"),) if with_device else (),
+                                   prefer_system_audio=with_window)
         self.addCleanup(self._shutdown)
         if with_window:
             if preset_settings is None:
@@ -79,7 +80,7 @@ class ApplicationTest(unittest.TestCase):
 
     def load(self):
         self.transport.send("load", self.path)
-        self.wait(lambda: self.transport.state.info is not None)
+        self.wait(lambda: self.transport.state.info is not None and self.transport.state.info.path == self.path)
 
     def play(self):
         self.transport.send("play")
@@ -142,9 +143,10 @@ class ApplicationTest(unittest.TestCase):
         fake = FakeDSP("eq", "spectrum", "levels")
         transport = self.start(fake, with_window=True, with_system_audio=True)
         self.load()
+        self.wait(lambda: self.window.source.currentText() == "File")
         self.window.source.setCurrentIndex(1)
         self.wait(lambda: transport.state.live and self.window.output.currentData() == "speakers")
-        source = self.system_audio.sources[0]
+        source = self.system_audio.sources[-1]
         self.assertFalse(source.running)
         self.assertFalse(self.window.seek.isVisible())
         self.assertFalse(self.window.export.isEnabled())
@@ -168,6 +170,9 @@ class ApplicationTest(unittest.TestCase):
 
     def test_failed_system_audio_selection_restores_file_selector(self):
         transport = self.start(with_window=True, with_system_audio=True, system_audio_fails=True)
+        self.wait(lambda: "Test capture unavailable" in self.window.backend.full_text)
+        self.assertEqual(self.window.source.currentText(), "File")
+        self.assertTrue(self.window.open.isVisible())
         self.load()
         self.window.source.setCurrentIndex(1)
         self.wait(lambda: transport.state.error and self.window.source.currentIndex() == 0)
@@ -177,13 +182,18 @@ class ApplicationTest(unittest.TestCase):
     def test_connect_playing_app_from_window_and_keep_route_when_output_changes(self):
         transport = self.start(FakeDSP("eq"), with_window=True, with_system_audio=True)
         window = self.window
-        window.source.setCurrentText("System audio")
         self.wait(lambda: window.live_app_picker.findText("Spotify") >= 0)
+        self.assertEqual(window.source.currentText(), "System audio")
+        self.assertTrue(window.live_controls.isVisible())
+        self.assertFalse(window.open.isVisible())
+        source = self.system_audio.sources[0]
+        self.assertFalse(source.running)
+        self.assertIsNone(source.routed_app)
         window.live_app_picker.setCurrentText("Spotify")
+        self.assertFalse(window.play.isEnabled())
         window.output.setCurrentIndex(window.output.findData("headphones"))
         window.connect_app.click()
         self.wait(lambda: transport.state.mode == "Playing" and transport.state.live_app == "spotify")
-        source = self.system_audio.sources[0]
         self.assertEqual(source.routed_app, "spotify")
         self.assertEqual(self.outputs[-1].device, "headphones")
         self.assertTrue((self.pump(BLOCK_FRAMES) == 0.125).all())

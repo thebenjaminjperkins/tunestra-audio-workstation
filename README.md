@@ -18,7 +18,7 @@ If the status bar says `No module named 'scipy'`, install the dependencies with 
 
 ## Play a file
 
-1. Choose **Open File** and select a nonempty mono or stereo file. WAV works through SoundFile. MP3 availability depends on the libsndfile build loaded by SoundFile.
+1. Choose **File** under **Source**, then click **Open File** and select a nonempty mono or stereo file. WAV works through SoundFile. MP3 availability depends on the libsndfile build loaded by SoundFile.
 2. Choose **System default** or a named playback device. The device must accept the file’s original sample rate and channel count.
 3. Use **Play**, **Pause**, **Stop**, and the seek slider to navigate. Press **Ctrl+O** to open a file or **Ctrl+Space** to play or pause.
 
@@ -28,8 +28,8 @@ The bundled DSP backend supports live EQ and bypass. Select **Original only** to
 
 System audio uses a Linux PipeWire session with its PulseAudio compatibility service and the `pactl` and `pw-cat` commands. [PipeWire PulseAudio compatibility](https://docs.pipewire.org/page_module_protocol_pulse.html)
 
-1. Start playback in Spotify or another app, then select **System audio** under **Source** in DSP Equalizer.
-2. Choose the app under **Playing app** and your speakers or headphones under **Output**. Click **Refresh** if you started playback after opening the picker.
+1. Start playback in Spotify or another app. DSP Equalizer opens with **System audio** when PipeWire capture is available and falls back to **File** otherwise.
+2. Choose the app under **Playing app** and your speakers or headphones under **Output** in the same panel. Click **Refresh** if you started playback after opening the picker.
 3. Click **Connect and Play**. Use **Disconnect** to restore the app's previous output. You can switch **Output** while connected.
 
 Pause, Stop, switching sources, and closing DSP Equalizer also restore routes the app moved. The picker lists apps with playback streams visible to PipeWire’s PulseAudio service. For manual routing, send audio to **DSP Equalizer Capture** in the desktop mixer and press **Play** with no app selected in the picker. Capture runs in stereo at 48 kHz. [System-audio backend](audio/system_audio.py)

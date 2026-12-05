@@ -60,7 +60,8 @@ class State:
 
 class Transport:
     def __init__(self, backend=None, *, source_factory=FileSource,
-                 stream_factory=open_output, device_provider=list_devices, system_audio=None):
+                 stream_factory=open_output, device_provider=list_devices, system_audio=None,
+                 prefer_system_audio=False):
         self.backend = backend
         self.source_factory = source_factory
         self.stream_factory = stream_factory
@@ -68,6 +69,8 @@ class Transport:
         self.system_audio = PipeWireSystemAudio() if system_audio is None else system_audio
         self.state = State()
         self.commands = SimpleQueue()
+        if prefer_system_audio:
+            self.commands.put(("system_audio", ()))
         self.export_results = SimpleQueue()
         self.closing = Event()
         self.analysis = None
@@ -237,7 +240,7 @@ class Transport:
         self._replace_source(replacement, live_outputs=(), live_device=None)
 
     def _cmd_system_audio(self):
-        if self.state.live:
+        if self.state.live or self.state.system_audio_reason:
             return
         self._cmd_pause()
         try:

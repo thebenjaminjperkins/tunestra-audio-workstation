@@ -6,7 +6,7 @@ from queue import Empty
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QMainWindow,
+    QCheckBox, QComboBox, QDialog, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QMainWindow,
     QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QVBoxLayout, QWidget,
 )
 
@@ -59,9 +59,6 @@ class MainWindow(QMainWindow):
         layout.setSpacing(8)
         self.setCentralWidget(page)
         layout.addWidget(self._source_row())
-        self.live_controls = self._live_route_row()
-        layout.addWidget(self.live_controls)
-        self.live_controls.hide()
         layout.addWidget(self._transport_row())
 
         scroll = QScrollArea()
@@ -111,7 +108,7 @@ class MainWindow(QMainWindow):
                   activated=lambda: self.inspection.copy_coefficients(selected_only=True))
         self.timer = QTimer(self, interval=25)
         self.timer.timeout.connect(self._poll)
-        self.transport = transport if transport is not None else Transport()
+        self.transport = transport if transport is not None else Transport(prefer_system_audio=True)
         saved_theme = self.preset_store.settings.value("appearance/theme", "classic")
         self._select_theme(saved_theme if saved_theme in theme.PALETTES else "classic", save=False)
         self._poll()
@@ -119,14 +116,12 @@ class MainWindow(QMainWindow):
 
     def _source_row(self):
         panel = Panel()
-        row = QHBoxLayout()
-        self.open = QPushButton("Open File…")
-        self.open.clicked.connect(self._open_file)
-        self.filename = ElidedLabel("No file open")
-        self.presets = QPushButton("Presets")
-        self.preset_menu = QMenu(self.presets)
-        self.preset_menu.aboutToShow.connect(self._fill_preset_menu)
-        self.presets.setMenu(self.preset_menu)
+        self.source_grid = QGridLayout()
+        self.source_grid.setColumnStretch(1, 1)
+        self._inline_source = None
+        devices = QWidget()
+        row = QHBoxLayout(devices)
+        row.setContentsMargins(0, 0, 0, 0)
         self.theme_button = QPushButton("Theme")
         self.theme_button.setToolTip("Choose an appearance for the whole equalizer.")
         theme_menu = QMenu(self.theme_button)
@@ -146,16 +141,45 @@ class MainWindow(QMainWindow):
         self.output.setMaximumWidth(300)
         self.output.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.output.currentIndexChanged.connect(self._choose_device)
-        row.addWidget(self.open)
-        row.addWidget(self.filename, 1)
-        row.addWidget(self.presets)
-        row.addWidget(self.theme_button)
         row.addWidget(label("Source", "muted"))
         row.addWidget(self.source)
         row.addWidget(label("Output", "muted"))
         row.addWidget(self.output)
-        panel.body.addLayout(row)
+        self.source_grid.addWidget(devices, 0, 0)
+        self.source_grid.addWidget(self.theme_button, 0, 2, Qt.AlignmentFlag.AlignRight)
+        panel.body.addLayout(self.source_grid)
+
+        self.source_actions = QWidget()
+        actions = QVBoxLayout(self.source_actions)
+        actions.setContentsMargins(0, 0, 0, 0)
+        self.live_controls = self._live_route_controls()
+        actions.addWidget(self.live_controls)
+        self.live_controls.hide()
+        self.source_details = QWidget()
+        details = QHBoxLayout(self.source_details)
+        details.setContentsMargins(0, 0, 0, 0)
+        self.open = QPushButton("Open File…")
+        self.open.setToolTip("Open an audio file (Ctrl+O)")
+        self.open.clicked.connect(self._open_file)
+        self.filename = ElidedLabel("No file open")
+        self.export = QPushButton("Export…")
+        self.export.clicked.connect(self._export_file)
+        details.addWidget(self.open)
+        details.addWidget(self.filename, 1)
+        details.addWidget(self.export)
+        actions.addWidget(self.source_details)
+        self._fit_source_controls(live=False)
         return panel
+
+    def _fit_source_controls(self, live):
+        inline = not live or self.width() >= 1150
+        if inline != self._inline_source:
+            self._inline_source = inline
+            self.source_grid.removeWidget(self.source_actions)
+            if inline:
+                self.source_grid.addWidget(self.source_actions, 0, 1)
+            else:
+                self.source_grid.addWidget(self.source_actions, 1, 0, 1, 3)
 
     def _select_theme(self, key, *, save=True):
         self.palette_spec = theme.PALETTES[key]
@@ -207,14 +231,15 @@ class MainWindow(QMainWindow):
         if not self.preset_store.save(name, self._bands):
             QMessageBox.warning(self, "Save EQ preset", "Could not write the preset to app settings.")
 
-    def _live_route_row(self):
-        panel = Panel()
-        row = QHBoxLayout()
+    def _live_route_controls(self):
+        controls = QWidget()
+        row = QHBoxLayout(controls)
+        row.setContentsMargins(0, 0, 0, 0)
         self.live_app_picker = QComboBox()
         self.live_app_picker.setAccessibleName("Playing app")
         self.live_app_picker.setMinimumWidth(185)
         self.live_app_picker.setMaximumWidth(300)
-        self.live_app_picker.currentIndexChanged.connect(self._update_connect_button)
+        self.live_app_picker.currentIndexChanged.connect(lambda: self._update_play_actions(self.transport.state))
         self.refresh_apps = QPushButton("Refresh")
         self.refresh_apps.setToolTip("Refresh the list of apps with audio streams.")
         self.refresh_apps.clicked.connect(lambda: self.transport.send("live_apps"))
@@ -225,17 +250,17 @@ class MainWindow(QMainWindow):
         self.route_hint.setProperty("muted", True)
         row.addWidget(label("Playing app", "muted"))
         row.addWidget(self.live_app_picker)
-        row.addWidget(self.refresh_apps)
         row.addWidget(self.connect_app)
+        row.addWidget(self.refresh_apps)
         row.addWidget(self.route_hint, 1)
-        panel.body.addLayout(row)
-        return panel
+        return controls
 
-    def _update_connect_button(self, *_):
-        state = self.transport.state
-        self.connect_app.setEnabled(state.live and (
-            state.live_app is not None or self.live_app_picker.currentData() is not None
-        ))
+    def _update_play_actions(self, state):
+        app_selected = state.live and self.live_app_picker.currentData() is not None
+        self.connect_app.setEnabled(state.live and (state.live_app is not None or app_selected))
+        self.play.setEnabled(state.info is not None and (state.running or not app_selected))
+        self.play.setToolTip("Use Connect and Play to route the selected app."
+                             if app_selected and not state.running else "Play or pause (Ctrl+Space)")
 
     def _connect_or_disconnect(self):
         self._flush_settings()
@@ -249,6 +274,8 @@ class MainWindow(QMainWindow):
                 == (old.live, old.running, old.live_app, old.live_apps)):
             return
         self.live_controls.setVisible(state.live)
+        self.source_details.setVisible(not state.live)
+        self._fit_source_controls(state.live)
         if not state.live:
             return
         if old is None or not old.live or state.live_apps != old.live_apps:
@@ -265,14 +292,13 @@ class MainWindow(QMainWindow):
         self.live_app_picker.setEnabled(state.live_app is None and bool(state.live_apps))
         self.refresh_apps.setEnabled(not state.running)
         self.connect_app.setText("Disconnect" if state.live_app else "Connect and Play")
-        self._update_connect_button()
         connected = dict(state.live_apps).get(state.live_app)
         if connected:
             self.route_hint.set_full_text(f"{connected} → DSP Equalizer → Output")
         elif not state.live_apps:
             self.route_hint.set_full_text("Start playback in an app, then click Refresh.")
         else:
-            self.route_hint.set_full_text("Choose an app and the output you want to hear.")
+            self.route_hint.set_full_text("Select an app to connect.")
 
     def _transport_row(self):
         panel = Panel()
@@ -298,34 +324,29 @@ class MainWindow(QMainWindow):
         self.mode = QComboBox()
         self.mode.setAccessibleName("Playback signal")
         self.mode.currentIndexChanged.connect(self._choose_mode)
-        self.export = QPushButton("Export…")
-        self.export.clicked.connect(self._export_file)
-        self.open_analysis = QPushButton("Filter Analysis")
-        self.open_analysis.clicked.connect(self._open_analysis_window)
-        self.sidebar_toggle = QPushButton("Filters", checkable=True)
-        self.sidebar_toggle.setToolTip("Show or hide the filter sidebar.")
-        self.sidebar_toggle.toggled.connect(self._toggle_sidebar)
         row.addWidget(self.play)
         row.addWidget(self.stop)
         row.addWidget(self.seek, 1)
         row.addWidget(self.time)
+        row.addWidget(label("Signal", "muted"))
         row.addWidget(self.mode)
-        row.addWidget(self.export)
-        row.addWidget(self.sidebar_toggle)
-        row.addWidget(self.open_analysis)
+        row.addStretch()
         panel.body.addLayout(row)
         return panel
 
     def _eq_row(self):
-        row = QHBoxLayout()
         group = QWidget()
-        group.setLayout(row)
-        row.setContentsMargins(0, 0, 0, 0)
+        layout = QVBoxLayout(group)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        layout.addWidget(self._eq_toolbar())
+        row = QHBoxLayout()
+        layout.addLayout(row)
         strip = QScrollArea()
         strip.setWidgetResizable(True)
         strip.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         strip.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        strip.setFixedHeight(222)
+        strip.setFixedHeight(200)
         channels = QWidget()
         strip.setWidget(channels)
         fader_row = QHBoxLayout(channels)
@@ -345,11 +366,18 @@ class MainWindow(QMainWindow):
             fader_row.addWidget(control, 1)
         self.gains["master"] = Gain("Master", "Output attenuation", -24, 0, -12)
         self.gains["master"].body.setContentsMargins(8, 9, 8, 9)
+        self.gains["master"].setMinimumWidth(120)
+        self.gains["master"].setMaximumWidth(225)
         row.addWidget(self.gains["master"], 1)
+        return group
 
+    def _eq_toolbar(self):
         actions = Panel()
-        actions.setMinimumWidth(134)
-        actions.body.addWidget(label("EQUALIZER", "caption"))
+        row = QHBoxLayout()
+        self.presets = QPushButton("Presets")
+        self.preset_menu = QMenu(self.presets)
+        self.preset_menu.aboutToShow.connect(self._fill_preset_menu)
+        self.presets.setMenu(self.preset_menu)
         self.bypass = QCheckBox("Bypass EQ")
         self.bypass.setToolTip("Skip the EQ bands and keep master attenuation.")
         self.reset = QPushButton("Reset EQ")
@@ -360,16 +388,21 @@ class MainWindow(QMainWindow):
         self.add_band = QPushButton("+ Band")
         self.add_band.setToolTip(f"Design a filter and add it to the equalizer, up to {MAX_BANDS}.")
         self.add_band.clicked.connect(self._add_band)
+        self.sidebar_toggle = QPushButton("Filters", checkable=True)
+        self.sidebar_toggle.setToolTip("Show or hide the filter sidebar.")
+        self.sidebar_toggle.toggled.connect(self._toggle_sidebar)
+        self.open_analysis = QPushButton("Filter Analysis")
+        self.open_analysis.clicked.connect(self._open_analysis_window)
         self.eq_hint = ElidedLabel("")
         self.eq_hint.setProperty("muted", True)
-        actions.body.addWidget(self.add_band)
-        actions.body.addWidget(self.bypass)
-        actions.body.addWidget(self.reset)
-        actions.body.addWidget(self.edit_bands)
-        actions.body.addWidget(self.eq_hint)
-        actions.body.addStretch()
-        row.addWidget(actions, 1)
-        return group
+        self.eq_hint.setMinimumWidth(82)
+        row.addWidget(label("EQUALIZER", "caption"))
+        row.addWidget(self.eq_hint, 1)
+        for control in (self.add_band, self.presets, self.bypass, self.reset,
+                        self.edit_bands, self.sidebar_toggle, self.open_analysis):
+            row.addWidget(control)
+        actions.body.addLayout(row)
+        return actions
 
     def _attach_music_transport(self):
         self.listening_tools = QPushButton("Loop / A–B", checkable=True)
@@ -485,11 +518,7 @@ class MainWindow(QMainWindow):
         state = self.transport.state
         if state.info is not None and self.play.isEnabled():
             self._flush_settings()
-            selected = self.live_app_picker.currentData() if state.live else None
-            if not state.running and selected is not None and state.live_app is None:
-                self.transport.send("connect_app", selected)
-            else:
-                self.transport.send("pause" if state.running else "play")
+            self.transport.send("pause" if state.running else "play")
 
     def _choose_source(self, index):
         if index >= 0:
@@ -560,6 +589,8 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if hasattr(self, "transport"):
+            self._fit_source_controls(self.transport.state.live)
         if hasattr(self, "analysis_window"):
             self._fit_spectrum_controls()
 
@@ -767,6 +798,9 @@ class MainWindow(QMainWindow):
         caps = state.capabilities
         self._sync_live_route(state, old)
         if old is None or info != old.info:
+            file_source = info is None or info.path is not None
+            self.open.setVisible(file_source)
+            self.export.setVisible(file_source)
             self.sidebar.set_analysis(None, info.sample_rate if info else 48_000)
             self.loop_markers = (0, info.frames) if info and not info.live else (0, 0)
             self._show_loop_time(info)
@@ -831,7 +865,7 @@ class MainWindow(QMainWindow):
             self.spectrum.capabilities(caps, state.processed)
         playing = state.running
         self.play.setText("Pause" if playing else "Play")
-        self.play.setEnabled(info is not None)
+        self._update_play_actions(state)
         self.stop.setEnabled(info is not None)
         self.seek.setVisible(not state.live)
         self.seek.setEnabled(bool(info and info.frames))
