@@ -3,8 +3,9 @@ from collections import deque
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF, QRadialGradient
+from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
 from PySide6.QtWidgets import QSizePolicy, QWidget
+from pyqtgraph.functions import arrayToQPolygonF
 
 from ui import theme
 
@@ -17,6 +18,7 @@ class PhosphorScope(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         self.traces = deque(maxlen=4)
         self.channels = 1
+        self._frame = None
 
     def set_channels(self, channels):
         if channels != self.channels:
@@ -25,29 +27,43 @@ class PhosphorScope(QWidget):
 
     def clear(self):
         self.traces.clear()
+        self._frame = None
         self.update()
 
     def feed(self, samples):
         if self.traces and self.traces[-1] is samples:
             return
         self.traces.append(samples)
+        self._frame = None
         self.update()
 
     def paintEvent(self, event):
-        w, h = self.width(), self.height()
+        size = self.size().scaled(1152, 648, Qt.AspectRatioMode.KeepAspectRatio)
+        if self.width() <= size.width() and self.height() <= size.height():
+            size = self.size()
+        if self._frame is None or self._frame.size() != size:
+            self._render_frame(size)
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.drawImage(self.rect(), self._frame)
+
+    def _render_frame(self, size):
+        self._frame = QImage(size, QImage.Format.Format_RGB32)
+        w, h = size.width(), size.height()
+        bounds = QRectF(0, 0, w, h)
         center = QPointF(w / 2, h / 2)
         stereo = self.channels == 2
         if stereo:
             side = max(1, min(w, h) - 44)
             area = QRectF(center.x() - side / 2, center.y() - side / 2, side, side)
         else:
-            area = QRectF(self.rect()).adjusted(26, 24, -26, -24)
-        with QPainter(self) as painter:
+            area = bounds.adjusted(26, 24, -26, -24)
+        with QPainter(self._frame) as painter:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             glow = QRadialGradient(center, max(h, w * .48))
             glow.setColorAt(0, QColor("#1A3020"))
             glow.setColorAt(1, QColor("#0B1510"))
-            painter.fillRect(self.rect(), glow)
+            painter.fillRect(bounds, glow)
             painter.setPen(QPen(QColor("#3B5941"), 1))
             painter.drawRect(area)
             for division in (.25, .5, .75):
@@ -72,8 +88,9 @@ class PhosphorScope(QWidget):
                     np.linspace(area.left(), area.right(), len(samples))
                 )
                 y = center.y() - samples[:, 1 if stereo else 0] * (area.height() * .48 / scale)
-                points = QPolygonF([QPointF(a, b) for a, b in zip(x, y)])
+                points = arrayToQPolygonF(x, y)
                 # The CRT glass adds bloom to the bright beam. Older passes use a thinner, faded stroke.
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing, fresh)
                 painter.setPen(QPen(QColor(208, 255, 163, 229 if fresh else (index + 1) * 14),
                                     1.4 if fresh else 1.0))
                 painter.drawPolyline(points)

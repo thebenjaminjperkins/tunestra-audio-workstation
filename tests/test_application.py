@@ -897,7 +897,7 @@ class ApplicationTest(unittest.TestCase):
         widths = []
         for width, height in ((1024, 768), (1920, 1080), (1024, 768)):
             window.resize(width, height)
-            QApplication.processEvents()
+            QTest.qWait(80)
             self.assertEqual(preview.y(), spectrum.visualizer_pane.y())
             self.assertEqual(preview.height(), spectrum.visualizer_pane.height())
             self.assertLess(preview.width(), spectrum.screen.width() / 3)
@@ -1327,7 +1327,7 @@ class ApplicationTest(unittest.TestCase):
         QTest.mouseRelease(slider, Qt.MouseButton.LeftButton, pos=handle - QPoint(0, 12))
         self.wait(lambda: transport.state.settings.bands[0].gain_db > before_drag / 2)
 
-    def test_equalizer_fills_the_dashboard_and_reflows_its_frequency_controls(self):
+    def test_equalizer_resizes_controls_and_reflows_frequency_entry(self):
         import student_dsp
 
         self.start(student_dsp, with_window=True)
@@ -1338,21 +1338,23 @@ class ApplicationTest(unittest.TestCase):
 
         strip = window.fader_strip
         master = window.gains["master"]
-        frequency = window.faders[0].frequency_controls
+        fader = window.faders[0]
+        frequency = fader.frequency_controls
         self.wait(lambda: frequency.readout.x() > frequency.knobs.x()
-                  and master.height() == strip.height() < 200)
+                  and master.height() == strip.height())
         left = strip.mapTo(window, QPoint()).x()
         right = master.mapTo(window, QPoint(master.width(), 0)).x()
         self.assertEqual(left, window.spectrum.mapTo(window, QPoint()).x())
         self.assertEqual(window.eq_controls.width(), right - left)
         self.assertEqual(master.height(), strip.height())
-        wide_height = strip.height()
+        wide_controls = (fader.slider.height(), frequency.value_dial.width(), fader.spin.width())
 
         window.resize(960, 720)
-        self.wait(lambda: frequency.readout.x() == frequency.knobs.x() and strip.height() > wide_height)
-        self.assertEqual(frequency.readout.x(), frequency.knobs.x())
+        self.wait(lambda: frequency.readout.x() == frequency.knobs.x()
+                  and strip.horizontalScrollBar().maximum() == 0)
+        compact_controls = (fader.slider.height(), frequency.value_dial.width(), fader.spin.width())
+        self.assertTrue(all(wide > compact for wide, compact in zip(wide_controls, compact_controls)))
         self.assertLess(strip.height(), 240)
-        self.assertEqual(strip.horizontalScrollBar().maximum(), 0)
         window.resize(1920, 1080)
         window._apply_bands(window._bands + tuple(BandSettings(0, hz, 1) for hz in (80, 480, 2800, 7800)))
         self.wait(window.faders[-1].isVisible)

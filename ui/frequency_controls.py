@@ -161,6 +161,7 @@ class FrequencyControls(QWidget):
             column.addWidget(text)
             knobs.addLayout(column)
         self._wide = None
+        self._wide_breakpoint = 236
         self._arrange(False)
         self.set_frequency(1000, 23_999.99)
 
@@ -181,7 +182,18 @@ class FrequencyControls(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._arrange(event.size().width() >= 236)
+        self._arrange(event.size().width() >= self._wide_breakpoint)
+
+    def set_control_scale(self, step):
+        self._wide_breakpoint = 236 + 11 * step
+        side = 44 + 7 * step
+        for dial in (self.value_dial, self.multiplier_dial):
+            dial.setFixedSize(side, side)
+        for text in (self.caption, self.value_text, self.multiplier_text):
+            text.setStyleSheet(f"font-size: {13 + step}px;")
+        self.readout.setMinimumHeight(34 + 3 * step)
+        self.readout.setStyleSheet(f"font-size: {13 + step}px;")
+        self._arrange(self.width() >= self._wide_breakpoint)
 
     @property
     def interacting(self):

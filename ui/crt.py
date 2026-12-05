@@ -13,8 +13,8 @@ from PySide6.QtWidgets import QApplication, QGraphicsEffect
 class CrtDisplay(QGraphicsEffect):
     HORIZONTAL_BOW = .035
     VERTICAL_BOW = .05
-    MAX_RASTER_WIDTH = 2560
-    MAX_RASTER_HEIGHT = 1440
+    MAX_RASTER_WIDTH = 1280
+    MAX_RASTER_HEIGHT = 720
     SWEEP_SECONDS = 5.5
     POINTER_EVENTS = frozenset({
         QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease,
@@ -29,12 +29,14 @@ class CrtDisplay(QGraphicsEffect):
         self._drag_from_surface = False
         self._scanline_ratio = None
         self._glass = None
+        self._optics = None
         self._aperture_bounds = None
         self._raster_key = None
         self._source_image = QImage()
         self._frozen = False
         self._sweep_elapsed = self.SWEEP_SECONDS / 3
         self._sweep_started = None
+        self._last_paint = 0.0
         self._sweep_timer = QTimer(self, interval=40)
         self._sweep_timer.timeout.connect(self._advance_sweep)
         self.setEnabled(False)
@@ -63,7 +65,8 @@ class CrtDisplay(QGraphicsEffect):
         return elapsed % self.SWEEP_SECONDS
 
     def _advance_sweep(self):
-        if not self.surface.window().isMinimized():
+        # An incoming waveform frame also advances the sweep.
+        if monotonic() - self._last_paint >= .035 and not self.surface.window().isMinimized():
             self.update()
 
     def _source_coordinates(self, x, y):
@@ -110,6 +113,7 @@ class CrtDisplay(QGraphicsEffect):
         aperture.closeSubpath()
         self._aperture = aperture
         self._aperture_bounds = bounds
+        self._optics = None
 
     def _build_scanlines(self, ratio):
         # Build the beam pattern at device resolution to keep lines even at fractional display scales.
@@ -162,7 +166,31 @@ class CrtDisplay(QGraphicsEffect):
                             Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
         return halo, spill
 
-    def _rasterize(self, image):
+    def _prepare_optics(self, size, bounds):
+        ratio = size.height() / bounds.height()
+        if ratio != self._scanline_ratio:
+            self._build_scanlines(ratio)
+        self._optics = QImage(size, QImage.Format.Format_ARGB32_Premultiplied)
+        self._optics.fill(Qt.GlobalColor.transparent)
+        self._mask = self._optics.copy()
+        self._bezel = self._optics.copy()
+        with QPainter(self._optics) as painter:
+            painter.scale(size.width() / bounds.width(), ratio)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.drawTiledPixmap(bounds, self._scanlines)
+            painter.drawImage(bounds, self._glass)
+            painter.strokePath(self._aperture, QPen(QColor(6, 12, 8, 68), 3))
+        for image, path, color in (
+            (self._mask, self._aperture, Qt.GlobalColor.white),
+            (self._bezel, self._recess, QColor("#171d16")),
+        ):
+            with QPainter(image) as painter:
+                painter.scale(size.width() / bounds.width(), ratio)
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                painter.fillPath(path, color)
+
+    def _rasterize(self, image, bounds):
         source = image.convertToFormat(QImage.Format.Format_RGB32)
         if source.width() > self.MAX_RASTER_WIDTH or source.height() > self.MAX_RASTER_HEIGHT:
             source = source.scaled(self.MAX_RASTER_WIDTH, self.MAX_RASTER_HEIGHT,
@@ -173,8 +201,25 @@ class CrtDisplay(QGraphicsEffect):
         # All lens indices are bounded. Clip mode avoids NumPy allocating a temporary output.
         np.take(np.frombuffer(source.constBits(), dtype=np.uint32),
                 self._lens, out=self._frame, mode="clip")
-        self._screen = QImage(self._frame.data, width, height, width * 4, QImage.Format.Format_RGB32)
-        self._halo, self._spill = self._phosphor_bloom(self._screen)
+        warped = QImage(self._frame.data, width, height, width * 4, QImage.Format.Format_RGB32)
+        halo, spill = self._phosphor_bloom(warped)
+        if self._optics is None or self._optics.size() != source.size():
+            self._prepare_optics(source.size(), bounds)
+        self._screen = warped.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+        raster_bounds = QRectF(0, 0, width, height)
+        with QPainter(self._screen) as painter:
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+            painter.drawImage(raster_bounds, halo)
+            painter.setOpacity(.48)
+            painter.drawImage(raster_bounds, spill)
+            painter.setOpacity(1)
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+            painter.drawImage(0, 0, self._optics)
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+            painter.drawImage(0, 0, self._mask)
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationOver)
+            painter.drawImage(0, 0, self._bezel)
 
     def _draw_sweep(self, painter, bounds):
         band = max(6, bounds.height() * .12)
@@ -194,39 +239,27 @@ class CrtDisplay(QGraphicsEffect):
             return
         size = pixmap.deviceIndependentSize()
         bounds = QRectF(0, 0, size.width(), size.height())
-        # Qt can issue a new pixmap for an unchanged frame during the sweep.
-        key = pixmap.cacheKey()
-        if key != self._raster_key:
-            image = pixmap.toImage()
-            if image != self._source_image:
-                self._rasterize(image)
-                self._source_image = image
-            self._raster_key = key
-        ratio = pixmap.devicePixelRatio()
-        if ratio != self._scanline_ratio:
-            self._build_scanlines(ratio)
         if self._glass is None:
             self._glass = self._build_glass()
-        if bounds != self._aperture_bounds:
+        resized = bounds != self._aperture_bounds
+        if resized:
             self._build_aperture(bounds)
+        # Qt can issue a new pixmap for an unchanged frame during the sweep.
+        key = pixmap.cacheKey()
+        if resized or key != self._raster_key:
+            image = pixmap.toImage()
+            if resized or image != self._source_image:
+                self._rasterize(image, bounds)
+                self._source_image = image
+            self._raster_key = key
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillPath(self._recess, QColor("#171d16"))
-        painter.setClipPath(self._aperture, Qt.ClipOperation.IntersectClip)
         painter.drawImage(bounds, self._screen)
-        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
-        painter.drawImage(bounds, self._halo)
-        opacity = painter.opacity()
-        painter.setOpacity(.48 * opacity)
-        painter.drawImage(bounds, self._spill)
-        painter.setOpacity(opacity)
-        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
-        painter.drawTiledPixmap(bounds, self._scanlines)
+        painter.setClipPath(self._aperture, Qt.ClipOperation.IntersectClip)
         self._draw_sweep(painter, bounds)
-        painter.drawImage(bounds, self._glass)
-        painter.strokePath(self._aperture, QPen(QColor(6, 12, 8, 68), 3))
         painter.restore()
+        self._last_paint = monotonic()
 
     def source_point(self, point):
         width, height = self.surface.width(), self.surface.height()

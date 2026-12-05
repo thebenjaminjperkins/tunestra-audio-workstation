@@ -213,10 +213,13 @@ class FilterFader(Gain):
     interaction_finished = Signal()
     SHORT_TYPES = {"butter_lowpass": "Butter. LP", "butter_highpass": "Butter. HP",
                    "fir_lowpass": "FIR LP", "fir_highpass": "FIR HP"}
+
     def __init__(self, name, band_index):
         super().__init__(name, "", -12, 12, 0, band_index)
         self.adjusts_gain = True
         self._parameter = None
+        self._control_scale = 0
+        self._palette = theme.CLASSIC
         self.body.setContentsMargins(8, 6, 8, 6)
         self.body.setSpacing(4)
         for widget in (self.title, self.subtitle, self.slider, self.spin):
@@ -244,9 +247,9 @@ class FilterFader(Gain):
 
         controls = QHBoxLayout()
         controls.setSpacing(8)
-        gain_area = QWidget()
-        gain_area.setMaximumWidth(118)
-        fader = QVBoxLayout(gain_area)
+        self.gain_area = QWidget()
+        self.gain_area.setMaximumWidth(118)
+        fader = QVBoxLayout(self.gain_area)
         fader.setContentsMargins(0, 0, 0, 0)
         fader.setSpacing(4)
         rail = QHBoxLayout()
@@ -279,11 +282,11 @@ class FilterFader(Gain):
         fader.addWidget(self.gain_missing, alignment=Qt.AlignmentFlag.AlignHCenter)
         self.gain_missing.hide()
         fader.addStretch()
-        controls.addWidget(gain_area, 1)
+        controls.addWidget(self.gain_area, 1)
 
-        specs_area = QWidget()
-        specs_area.setMaximumWidth(300)
-        specs = QVBoxLayout(specs_area)
+        self.specs_area = QWidget()
+        self.specs_area.setMaximumWidth(300)
+        specs = QVBoxLayout(self.specs_area)
         specs.setContentsMargins(0, 0, 0, 0)
         specs.setSpacing(3)
         self.frequency_controls = FrequencyControls()
@@ -307,18 +310,46 @@ class FilterFader(Gain):
         self.parameter_row.hide()
         specs.addWidget(self.parameter_row, alignment=Qt.AlignmentFlag.AlignRight)
         specs.addStretch()
-        controls.addWidget(specs_area, 2)
+        controls.addWidget(self.specs_area, 2)
         self.body.addLayout(controls)
         self.body.addStretch()
         self.kind.hide()
         self.frequency_controls.hide()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        step = max(0, min(4, (event.size().width() - 280) // 50))
+        if step == self._control_scale:
+            return
+        self._control_scale = step
+        self.gain_area.setMaximumWidth(118 + 12 * step)
+        self.specs_area.setMaximumWidth(300 + 24 * step)
+        self.slider.setFixedSize(34 + 4 * step, 82 + 10 * step)
+        # Keep the theme's face and change the physical size of the fader cap.
+        self._size_fader_cap()
+        self.spin.setFixedWidth(76 + 7 * step)
+        self.spin.setStyleSheet(f"QDoubleSpinBox {{ padding: 4px 3px; font-size: {13 + step}px; }}")
+        self.kind.setMinimumWidth(96 + 8 * step)
+        self.kind.setStyleSheet(f"QComboBox {{ padding: 4px 5px; font-size: {13 + step}px; }}")
+        self.details.setStyleSheet(f"QPushButton {{ padding: 4px {6 + step}px; font-size: {13 + step}px; }}")
+        self.parameter_row.setMaximumWidth(158 + 15 * step)
+        self.parameter.setStyleSheet(f"QDoubleSpinBox {{ padding: 3px 4px; font-size: {13 + step}px; }}")
+        self.frequency_controls.set_control_scale(step)
+
+    def _size_fader_cap(self):
+        step = self._control_scale
+        height, edge = (13, 9) if self._palette is theme.RETRO_CRT else (9, 6)
+        self.slider.setStyleSheet(f"QSlider::handle:vertical {{ height: {height + step}px;"
+                                  f" margin: 0 -{edge + step}px; }}")
 
     @property
     def interacting(self):
         return self.slider.isSliderDown() or self.frequency_controls.interacting
 
     def set_palette(self, palette):
+        self._palette = palette
         self.frequency_controls.set_palette(palette)
+        self._size_fader_cap()
 
     def set_band(self, name, band, rate, *, configurable, editable, latency_locked):
         self.title.setText(name.upper())

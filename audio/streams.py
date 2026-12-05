@@ -70,19 +70,21 @@ class PlaybackPipe:
 
     def fill(self, outdata, frames, delay, underflow):
         """Copy audio and publish notices. Return true once EOF is submitted."""
-        outdata.fill(0)
         if underflow and not (self.input_done and not self.queue and self.current is None):
             if not self.underrun:
                 self.underrun_reason = "output driver reported an underrun"
                 self.underrun = True
         if self.underrun:
+            outdata.fill(0)
             return False
+        callback_time = monotonic()
         written = 0
         while written < frames:
             if self.current is None:
                 try:
                     self.current = self.queue.popleft()
                 except IndexError:
+                    outdata[written:].fill(0)
                     if self.input_done:
                         return True
                     self.underrun_reason = "playback queue ran dry"
@@ -93,7 +95,7 @@ class PlaybackPipe:
             count = min(frames - written, len(block.output) - self.offset)
             end = self.offset + count
             outdata[written:written + count] = block.playback[self.offset:end]
-            deadline = monotonic() + max(0.0, delay + (written + count) / block.stamp.sample_rate)
+            deadline = callback_time + max(0.0, delay + (written + count) / block.stamp.sample_rate)
             self.consumed.append(Consumed(block, self.offset, end, deadline))
             self.submitted = block.stamp.start_frame + end
             written += count

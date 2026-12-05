@@ -533,9 +533,10 @@ class SpectrumPanel(Panel):
             self._feed_signature(self.result)
         self.frequency_cursor.setText("— Hz")
         self.graph.setLabel("left", "Band power (dB)" if music else "Amplitude (dBFS)")
-        self.dry.setPen(pg.mkPen(self.palette_spec.original, width=1 if music else 2,
+        raw_crt = not music and self.palette_spec is theme.RETRO_CRT
+        self.dry.setPen(pg.mkPen(self.palette_spec.original, width=1 if music or raw_crt else 2,
                                 style=Qt.PenStyle.SolidLine if music else Qt.PenStyle.DashLine))
-        self.wet.setPen(pg.mkPen(self.palette_spec.accent, width=2))
+        self.wet.setPen(pg.mkPen(self.palette_spec.accent, width=1 if raw_crt else 2))
         fill = QColor(self.palette_spec.accent)
         fill.setAlpha(24 if self.palette_spec is theme.SKETCHED else 35)
         self.wet.setFillBrush(pg.mkBrush(fill))
@@ -630,7 +631,8 @@ class SpectrumPanel(Panel):
                 ready = bool(self.contour.ridges)
             self.detail.setText("" if ready else "Waiting for audio")
             self.detail.setToolTip("")
-            self.detail.setStyleSheet("")
+            if self.detail.styleSheet():
+                self.detail.setStyleSheet("")
             return
         if self.is_spectrogram:
             self._redraw_spectrogram(display)
@@ -650,7 +652,9 @@ class SpectrumPanel(Panel):
             caption += " · peak amplitude dBFS"
         self.caption.set_full_text(f"{caption} · {master_label}")
         wet_label = self.graph.getPlotItem().legend.getLabel(self.wet)
-        wet_label.setText("Processed (master compensated)" if compensate else "Processed")
+        legend_text = "Processed (master compensated)" if compensate else "Processed"
+        if wet_label.text != legend_text:
+            wet_label.setText(legend_text)
 
         details = []
         error = ""
@@ -687,7 +691,7 @@ class SpectrumPanel(Panel):
 
         channel = max(0, self.channel.currentIndex())
         show_delta = music_mode and self.difference.isEnabled() and self.difference.isChecked()
-        antialias = self.palette_spec in (theme.RETRO_CRT, theme.SKETCHED)
+        antialias = self.palette_spec is theme.SKETCHED or (music_mode and self.palette_spec is theme.RETRO_CRT)
         self.delta_graph.setVisible(show_delta)
         if show_delta and dry is not None and wet is not None and not transition:
             original_db, output_db = dry[1][:, channel], wet[1][:, channel]
@@ -696,7 +700,7 @@ class SpectrumPanel(Panel):
             self.delta.setData(dry[0], difference, connect="finite", antialias=antialias)
             bound = max(24, float(np.max(np.abs(difference[measurable]), initial=0)) + 1)
             self.delta_graph.setYRange(-bound, bound, padding=0)
-        else:
+        elif self.delta.xData is not None:
             self.delta.clear()
         over = False
         side_by_side = (dry is not None and wet is not None
@@ -705,20 +709,21 @@ class SpectrumPanel(Panel):
             (self.dry, self.dry_bars, dry, self.original, -1),
             (self.wet, self.wet_bars, wet, self.processed, 1),
         ):
-            bars.hide()
-            if trace is None or not toggle.isEnabled() or not toggle.isChecked():
-                item.clear()
+            visible = trace is not None and toggle.isEnabled() and toggle.isChecked()
+            bars.setVisible(visible and bars_mode)
+            if not visible or bars_mode:
+                if item.xData is not None:
+                    item.clear()
+            if not visible:
                 continue
             frequencies, magnitudes = trace
             values = magnitudes[:, channel]
             if bars_mode:
-                item.clear()
                 width = 3.2 * log10(2) / cfg.bands_per_octave
                 offset = side * width / 4 if side_by_side else 0
                 bars.setOpts(x=np.log10(frequencies) + offset, y0=self.MIN_DB,
                              width=width * (0.47 if side_by_side else 1),
                              height=np.maximum(0, values - self.MIN_DB))
-                bars.show()
             else:
                 item.setData(frequencies, values, antialias=antialias)
             over |= bool((values > self.MAX_DB).any() or (values < self.MIN_DB).any())
@@ -728,7 +733,13 @@ class SpectrumPanel(Panel):
             details.append("Transition")
         self.detail.setText(" · ".join(details))
         self.detail.setToolTip(error or self.detail.text())
-        self.detail.setStyleSheet(f"color: {self.palette_spec.heading if error or over else self.palette_spec.muted}")
+        self._set_detail_color(error or over)
+
+    def _set_detail_color(self, highlighted):
+        color = self.palette_spec.heading if highlighted else self.palette_spec.muted
+        style = f"color: {color}"
+        if self.detail.styleSheet() != style:
+            self.detail.setStyleSheet(style)
 
     def _redraw_spectrogram(self, display):
         self.delta_graph.hide()
@@ -752,7 +763,7 @@ class SpectrumPanel(Panel):
             detail = "" if ready else f"Waiting for {SpectrumConfig().fft_size:,} playback frames"
         self.detail.setText(detail)
         self.detail.setToolTip(error or detail)
-        self.detail.setStyleSheet(f"color: {self.palette_spec.heading if error else self.palette_spec.muted}")
+        self._set_detail_color(error)
 
     @staticmethod
     def _raw_trace(result):
