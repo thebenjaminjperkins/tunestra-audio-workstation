@@ -14,6 +14,10 @@ ORANGE_HOVER = "#35263A"
 ERROR = "#FF667D"
 BANDS = {"bass": AMBER, "mid": "#82D6A0", "treble": "#B8A0F2"}
 BAND_COLORS = (*BANDS.values(), "#FA83AE", "#7FAEFF", "#F0D878", "#58DFCC")
+AURORA_COLORS = (
+    "#070D1F", "#122347", "#204795", "#543DB7",
+    "#9274EC", "#32B8D9", "#35DAA5", "#D5FFD6",
+)
 
 STYLESHEET = f"""
 QWidget {{ background: {BG}; color: {TEXT}; font-size: 13px; }}

@@ -13,6 +13,7 @@ import pyqtgraph as pg
 from ui import theme
 from ui.bands import BandEditor
 from audio.analysis import grouped_music_spectrum
+from ui.northern_lights import NorthernLightsView
 from ui.widgets import ElidedLabel, Panel, fit_response_y, frequency_text, label, ordered_filters, save_path
 from contracts import EqualizerSettings, FILTER_TYPES, GAIN_FILTERS, MusicSpectrumConfig, SpectrumConfig
 
@@ -85,7 +86,7 @@ class SpectrumPanel(Panel):
         bar.addStretch()
         self.mode = QComboBox()
         self.mode.setAccessibleName("Spectrum display mode")
-        self.mode.addItems(("Raw", "Music", "Music Bars"))
+        self.mode.addItems(("Raw", "Music", "Music Bars", "Northern Lights"))
         self.original = QCheckBox("Original")
         self.original.setChecked(True)
         self.processed = QCheckBox("Processed")
@@ -126,6 +127,15 @@ class SpectrumPanel(Panel):
         controls.addWidget(self.averaging)
         controls.addWidget(self.difference)
         self.music_tools_layout.addWidget(self.music_controls)
+        self.northern_controls = QWidget()
+        northern_controls = QHBoxLayout(self.northern_controls)
+        northern_controls.setContentsMargins(0, 0, 0, 0)
+        self.northern_signal = QComboBox()
+        self.northern_signal.setAccessibleName("Northern Lights signal")
+        self.northern_signal.addItems(("Original", "Processed"))
+        northern_controls.addWidget(label("Signal", "muted"))
+        northern_controls.addWidget(self.northern_signal)
+        self.music_tools_layout.addWidget(self.northern_controls)
         self.music_tools_layout.addStretch()
         tools.addWidget(self.music_tools_row, 1)
         zoom_tools = QWidget()
@@ -160,6 +170,9 @@ class SpectrumPanel(Panel):
             self.graph.addItem(bars)
             bars.hide()
         self.body.addWidget(self.graph, 1)
+        self.northern_lights = NorthernLightsView()
+        self.body.addWidget(self.northern_lights, 1)
+        self.northern_lights.cursor_changed.connect(self.frequency_cursor.setText)
         self.delta_graph = plot("Processed − original", "dB", frequency=True, legend=False)
         self.delta_graph.setFixedHeight(132)
         self.delta_graph.setYRange(-24, 24, padding=0)
@@ -184,6 +197,7 @@ class SpectrumPanel(Panel):
                 slot=lambda event, source=graph: self._inspect_frequency(source, event[0]),
             ))
         self.zoom.currentIndexChanged.connect(self._zoom_to_preset)
+        self.northern_lights.getViewBox().sigYRangeChanged.connect(self._frequency_changed)
         footer = QHBoxLayout()
         self.caption = ElidedLabel("")
         self.caption.setProperty("muted", True)
@@ -196,6 +210,7 @@ class SpectrumPanel(Panel):
         self.compensate.toggled.connect(self._redraw)
         self.mode.currentIndexChanged.connect(self._mode_changed)
         self.channel.currentIndexChanged.connect(self._redraw)
+        self.northern_signal.currentIndexChanged.connect(self._northern_signal_changed)
         self.freeze.toggled.connect(self._redraw)
         self.difference.toggled.connect(self._redraw)
         self.fft_size.currentIndexChanged.connect(self._music_changed)
@@ -216,6 +231,14 @@ class SpectrumPanel(Panel):
         self.channel.blockSignals(False)
         self._update_availability()
         bounds = frequency_bounds(rate)
+        self._setting_range = True
+        try:
+            self.northern_lights.configure(channels, bounds)
+            if bounds == self._range:
+                limits = self.graph.viewRange()[0]
+                self.northern_lights.set_frequency_range(*limits, frequency_ticks(*limits))
+        finally:
+            self._setting_range = False
         if bounds != self._range:
             self._range = bounds
             self._setting_range = True
@@ -254,6 +277,7 @@ class SpectrumPanel(Panel):
             for graph in self.frequency_plots:
                 graph.setXRange(low, high, padding=0)
                 graph.getAxis("bottom").setTicks([ticks])
+            self.northern_lights.set_frequency_range(low, high, ticks)
         finally:
             self._setting_range = False
 
@@ -274,14 +298,20 @@ class SpectrumPanel(Panel):
     def clear(self):
         self.result = self.shown = None
         self._group_input = self._group_output = None
+        self.northern_lights.reset_history()
         self._redraw()
 
     def update_display(self, result):
         if result.original is not None or result.music is not None or result.music_error:
             self.result = result
+            if not self.freeze.isChecked():
+                self.northern_lights.append(result)
             self._redraw()
 
     def capabilities(self, caps, processed):
+        if processed != self._processed_available:
+            with QSignalBlocker(self.northern_signal):
+                self.northern_signal.setCurrentIndex(int(processed))
         self._capabilities = caps
         self._processed_available = processed
         self._update_availability()
@@ -296,7 +326,11 @@ class SpectrumPanel(Panel):
         self.processed.setEnabled(processed)
         self.freeze.setEnabled(available)
         self.channel.setEnabled(available and self.channel.count() > 1)
-        self.compensate.setEnabled(processed and compare)
+        self.northern_signal.model().item(1).setEnabled(processed)
+        self.northern_signal.setEnabled(self.is_northern_lights and processed)
+        self.compensate.setEnabled(processed and compare and (
+            not self.is_northern_lights or self.northern_signal.currentIndex() == 1
+        ))
         configurable = "configurable_music" in self._capabilities
         self.fft_size.setEnabled(configurable)
         self.averaging.setEnabled(configurable)
@@ -309,6 +343,12 @@ class SpectrumPanel(Panel):
     def _mode_changed(self, *_):
         music = self.is_music
         self.music_controls.setVisible(music)
+        self.northern_controls.setVisible(self.is_northern_lights)
+        self.graph.setVisible(not self.is_northern_lights)
+        self.northern_lights.setVisible(self.is_northern_lights)
+        self.original.setVisible(not self.is_northern_lights)
+        self.processed.setVisible(not self.is_northern_lights)
+        self.frequency_cursor.setText("— Hz")
         self.graph.setLabel("left", "Band power (dB)" if music else "Amplitude (dBFS)")
         self.dry.setPen(pg.mkPen(theme.ORIGINAL, width=1 if music else 2,
                                 style=Qt.PenStyle.SolidLine if music else Qt.PenStyle.DashLine))
@@ -322,6 +362,14 @@ class SpectrumPanel(Panel):
     def is_music(self):
         return self.mode.currentIndex() in (1, 2)
 
+    @property
+    def is_northern_lights(self):
+        return self.mode.currentText() == "Northern Lights"
+
+    def _northern_signal_changed(self, *_):
+        self._update_availability()
+        self._redraw()
+
     def _music_changed(self, *_):
         self.music_config = MusicSpectrumConfig(fft_size=self.fft_size.currentData(),
                                                 smoothing_ms=self.averaging.currentData())
@@ -333,6 +381,9 @@ class SpectrumPanel(Panel):
         if not self.freeze.isChecked():
             self.shown = self.result
         display = self.shown
+        if self.is_northern_lights:
+            self._redraw_northern_lights(display)
+            return
         music_mode = self.is_music
         bars_mode = self.mode.currentIndex() == 2
         compensate = self.compensate.isEnabled() and self.compensate.isChecked()
@@ -426,6 +477,30 @@ class SpectrumPanel(Panel):
         self.detail.setText(" · ".join(details))
         self.detail.setToolTip(error or self.detail.text())
         self.detail.setStyleSheet(f"color: {theme.AMBER if error or over else theme.MUTED}")
+
+    def _redraw_northern_lights(self, display):
+        self.delta_graph.hide()
+        self.delta.clear()
+        compensated = self.compensate.isEnabled() and self.compensate.isChecked()
+        signal = 2 if compensated else max(0, self.northern_signal.currentIndex())
+        channel = max(0, self.channel.currentIndex())
+        ready = self.northern_lights.show_signal(signal, channel)
+        self.caption.set_full_text(
+            f"{self.northern_lights.HISTORY_SECONDS} s history · {SpectrumConfig().fft_size:,}-point Hann FFT"
+            + (" · Master compensated" if compensated else "")
+        )
+        error = display.comparison_error if compensated and display else ""
+        if "spectrum" not in self._capabilities:
+            detail = "Spectrum DSP pending"
+        elif error:
+            detail = "Master comparison unavailable"
+        elif signal == 2 and display and display.original is not None and display.compensated is None:
+            detail = "Waiting for steady master gain"
+        else:
+            detail = "" if ready else f"Waiting for {SpectrumConfig().fft_size:,} playback frames"
+        self.detail.setText(detail)
+        self.detail.setToolTip(error or detail)
+        self.detail.setStyleSheet(f"color: {theme.AMBER if error else theme.MUTED}")
 
     @staticmethod
     def _raw_trace(result):

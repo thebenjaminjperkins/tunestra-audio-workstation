@@ -54,6 +54,8 @@ Choose bell, low or high shelf, low-pass, high-pass, notch, Butterworth low-pass
 
 Choose **Bass**, **Mids**, or **Treble** under **Zoom**, scroll over the plot to zoom around the pointer, or drag empty plot space to pan. **Full range** resets the view. The spectrum and difference plots share the same frequency range and cursor.
 
+Choose **Northern Lights** in the spectrum dropdown for a 12-second scrolling spectrogram. Time runs left to right, with the newest audio at **Now**. Frequency runs from low to high on a logarithmic axis. The blue, violet, teal, and green color scale shows FFT-bin level in dBFS. Use **Signal** to switch between Original and Processed, **Channel** to inspect either channel, and **Freeze** to hold the view. Drag the color scale handles to adjust contrast, or hover over the image to read frequency and level. Seeking, stopping, or restarting a loop clears the history at the discontinuity.
+
 In **Music**, open **Loop / A–B**, seek to the desired in and out points, and click **Set loop start** and **Set loop end**. Enable **Loop**, press Play, then use **Listen to** to switch between **A · Original** and **B · Processed** while viewing both spectra. The selection applies as queued audio drains. For Music analysis to update, the passage must be at least as long as the chosen FFT window.
 
 Enable **Match levels** to attenuate the louder A/B signal using recent RMS levels. The match applies to listening, and the spectra continue to show the original and EQ-processed signals. System audio has the same comparison under **A–B**. The status bar displays the actual listening output's sample peak. **CLIP** stays lit after an over-full-scale sample and can be clicked to clear it.

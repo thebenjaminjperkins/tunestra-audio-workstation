@@ -3,7 +3,7 @@ from pathlib import Path
 import json
 from tempfile import TemporaryDirectory
 from threading import get_ident
-from time import monotonic
+from time import monotonic, sleep
 import os
 import unittest
 from unittest.mock import patch
@@ -45,7 +45,8 @@ class ApplicationTest(unittest.TestCase):
         while not predicate():
             if monotonic() >= deadline:
                 self.fail(f"Timed out. Current transport state: {self.transport.state}")
-            QTest.qWait(5)
+            QApplication.processEvents()
+            sleep(0.005)
 
     def start(self, fake=None, *, with_window=False, with_device=True, with_system_audio=False,
               system_audio_fails=False, discover_backend=False, preset_settings=None):
@@ -468,6 +469,59 @@ class ApplicationTest(unittest.TestCase):
         self.assertIsNone(fake.music[-1].calls[-1][1])
         self.assertIsNone(spectrum.wet.getData()[1])
         self.assertIn("steady gain", spectrum.detail.text())
+
+    def test_northern_lights_tracks_channels_signal_zoom_and_freeze(self):
+        import student_dsp
+
+        rate = 48_000
+        frames = np.arange(24 * BLOCK_FRAMES) / rate
+        samples = np.column_stack([0.5 * np.sin(2 * np.pi * hz * frames) for hz in (375, 1500)])
+        sf.write(self.path, samples, rate, subtype="DOUBLE")
+        transport = self.start(student_dsp, with_window=True)
+        self.load()
+        panel = self.window.spectrum
+        lights = panel.northern_lights
+        self.play()
+        for _ in range(8):
+            self.pump(BLOCK_FRAMES)
+        self.wait(lambda: panel.shown is not None and panel.shown.original is not None)
+        panel.mode.setCurrentText("Northern Lights")
+        self.assertTrue(lights.isVisible())
+        self.assertFalse(panel.graph.isVisible())
+        self.assertEqual(panel.northern_signal.currentText(), "Processed")
+        self.assertEqual(lights.image.image.shape, (lights.FREQUENCIES, lights.COLUMNS))
+        self.assertGreater(lights._centers[np.argmax(lights.image.image[:, -1])], 350)
+        self.assertLess(lights._centers[np.argmax(lights.image.image[:, -1])], 400)
+        self.assertAlmostEqual(float(lights.image.image[:, -1].max()), -18.02, places=2)
+
+        panel.channel.setCurrentText("Right")
+        peak_frequency = lights._centers[np.argmax(lights.image.image[:, -1])]
+        self.assertLess(abs(peak_frequency - 1500), 40)
+        panel.northern_signal.setCurrentText("Original")
+        self.assertAlmostEqual(float(lights.image.image[:, -1].max()), -6.02, places=2)
+        panel.northern_signal.setCurrentText("Processed")
+        panel.compensate.setChecked(True)
+        self.assertAlmostEqual(float(lights.image.image[:, -1].max()), -6.02, places=2)
+
+        panel.zoom.setCurrentText("Bass")
+        np.testing.assert_allclose(lights.viewRange()[1], np.log10([20, 250]))
+        np.testing.assert_allclose(lights.viewRange()[0], [-12, 0])
+        panel.zoom.setCurrentText("Full range")
+        np.testing.assert_allclose(lights.viewRange()[1], np.log10([20, 20_000]))
+
+        panel.freeze.setChecked(True)
+        held = lights.image.image.copy()
+        for _ in range(4):
+            self.pump(BLOCK_FRAMES)
+        np.testing.assert_array_equal(lights.image.image, held)
+        panel.freeze.setChecked(False)
+        for _ in range(4):
+            self.pump(BLOCK_FRAMES)
+        self.wait(lambda: not np.array_equal(lights.image.image, held))
+        transport.send("pause")
+        self.wait(lambda: transport.state.mode == "Paused")
+        transport.send("seek", 3000)
+        self.wait(lambda: lights.image.image is None)
 
     def test_level_match_changes_only_the_listening_output_and_peak_meter_latches(self):
         import student_dsp
