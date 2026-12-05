@@ -7,7 +7,7 @@ from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QMainWindow,
-    QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QVBoxLayout, QWidget,
+    QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QVBoxLayout, QWidget, QWidgetAction,
 )
 
 from audio.transport import Transport
@@ -16,7 +16,7 @@ from ui import theme
 from ui.filter_design import FilterDesigner, FilterSettings
 from ui.filter_views import FilterSidebar
 from ui.plots import FilterPanel, SpectrumPanel
-from ui.presets import BUILT_IN_PRESETS, PresetStore
+from ui.presets import FACTORY_NAMES, MUSIC_PRESETS, UTILITY_PRESETS, PresetStore
 from ui.widgets import (
     ElidedLabel, FilterFader, Gain, Panel, label, next_band_label, ordered_filters, save_path, set_band_color,
 )
@@ -208,25 +208,51 @@ class MainWindow(QMainWindow):
 
     def _fill_preset_menu(self):
         self.preset_menu.clear()
-        self.preset_menu.addAction("Save current bands…", self._save_preset)
-        self.preset_menu.addSeparator()
+        state = self.transport.state
+        rate = state.info.sample_rate if state.info else 48_000
+        can_apply_factory = self.reset.isEnabled()
+        for section, presets in (("Music & speech", MUSIC_PRESETS), ("Utility", UTILITY_PRESETS)):
+            self._preset_section(section)
+            for title, preset in presets.items():
+                action = self.preset_menu.addAction(title)
+                action.triggered.connect(lambda _, selected=preset: self._apply_factory_preset(selected))
+                action.setEnabled(can_apply_factory)
+                tooltip = preset.description
+                if not can_apply_factory:
+                    tooltip += " Pause playback to change FIR latency."
+                elif preset.for_sample_rate(rate) != preset.bands:
+                    tooltip += " Bands at or above Nyquist are disabled for this source."
+                action.setToolTip(tooltip)
+
+        self._preset_section("Saved presets")
         custom = self.preset_store.named()
-        presets = dict(BUILT_IN_PRESETS)
-        presets.update(sorted(custom.items(), key=lambda item: item[0].casefold()))
-        for title, bands in presets.items():
+        for title, bands in sorted(custom.items(), key=lambda item: item[0].casefold()):
             action = self.preset_menu.addAction(title.replace("&", "&&"))
             action.triggered.connect(lambda _, selected=bands: self._apply_bands(selected))
+        self.preset_menu.addAction("Save current bands…", self._save_preset)
+
+    def _preset_section(self, name):
+        heading = label(name, "caption")
+        heading.setContentsMargins(12, 6, 12, 2)
+        section = QWidgetAction(self.preset_menu)
+        section.setDefaultWidget(heading)
+        section.setEnabled(False)
+        self.preset_menu.addAction(section)
+
+    def _apply_factory_preset(self, preset):
+        info = self.transport.state.info
+        self._apply_bands(preset.for_sample_rate(info.sample_rate if info else 48_000))
 
     def _save_preset(self):
         name, accepted = QInputDialog.getText(self, "Save EQ preset", "Preset name")
         name = name.strip()
         if not accepted or not name:
             return
-        if name.casefold() in {title.casefold() for title in BUILT_IN_PRESETS}:
-            QMessageBox.information(self, "Save EQ preset", "Choose a name other than a built-in preset.")
-            return
         existing = next((title for title in self.preset_store.named()
                          if title.casefold() == name.casefold()), None)
+        if existing is None and name.casefold() in FACTORY_NAMES:
+            QMessageBox.information(self, "Save EQ preset", "Choose a name other than a built-in preset.")
+            return
         if existing is not None:
             answer = QMessageBox.question(self, "Replace EQ preset", f"Replace “{existing}”?")
             if answer != QMessageBox.StandardButton.Yes:
@@ -392,6 +418,7 @@ class MainWindow(QMainWindow):
         row = QHBoxLayout()
         self.presets = QPushButton("Presets")
         self.preset_menu = QMenu(self.presets)
+        self.preset_menu.setToolTipsVisible(True)
         self.preset_menu.aboutToShow.connect(self._fill_preset_menu)
         self.presets.setMenu(self.preset_menu)
         self.bypass = QCheckBox("Bypass EQ")

@@ -24,7 +24,7 @@ from contracts import BandSettings, DSPProcessingError, EqualizerSettings
 from dsp_adapter import Backend
 from tests.fakes import FakeDSP, FakeOutput, FakeSystemAudio
 from ui.window import MainWindow
-from ui.presets import PresetStore
+from ui.presets import MUSIC_PRESETS, PresetStore
 from ui import theme
 
 
@@ -728,10 +728,63 @@ class ApplicationTest(unittest.TestCase):
         window.gains["master"].spin.setValue(-6)
         window._fill_preset_menu()
         next(action for action in window.preset_menu.actions() if action.text() == "Flat").trigger()
-        self.wait(lambda: transport.state.settings.bands is None)
+        self.wait(lambda: transport.state.settings.bands == MUSIC_PRESETS["Flat"].bands)
         next(action for action in window.preset_menu.actions() if action.text() == "Demo EQ").trigger()
         self.wait(lambda: transport.state.settings.bands == recorded)
         self.assertEqual(transport.state.settings.master_gain_db, -6)
+
+    def test_factory_music_presets_apply_seven_bands_and_reset_restores_three(self):
+        import student_dsp
+
+        transport = self.start(student_dsp, with_window=True)
+        self.load()
+        window = self.window
+        self.wait(window.presets.isEnabled)
+        self.assertIsNone(transport.state.settings.bands)
+        self.assertEqual([fader.title.text() for fader in window.faders[:3]], ["BASS", "MID", "TREBLE"])
+        window.gains["master"].spin.setValue(-6)
+        window._fill_preset_menu()
+        actions = {action.text(): action for action in window.preset_menu.actions()}
+        for title, preset in MUSIC_PRESETS.items():
+            actions[title].trigger()
+            self.wait(lambda: transport.state.settings.bands == preset.bands)
+            self.assertEqual(len(preset.bands), 7)
+            self.assertEqual(transport.state.settings.master_gain_db, -6)
+            if title == "Flat":
+                self.wait(lambda: window.inspection.analysis is not None
+                          and len(window.inspection.analysis.sections) == 7)
+                np.testing.assert_allclose(window.inspection.analysis.eq_magnitude_db, 0, atol=1e-10)
+                window.bypass.setChecked(True)
+                self.wait(lambda: transport.state.settings.bypass)
+            else:
+                self.assertTrue(transport.state.settings.bypass)
+        window.reset.click()
+        self.wait(lambda: transport.state.settings.bands is None and not window.faders[3].isVisible())
+        self.assertEqual(transport.state.settings.master_gain_db, -6)
+        self.assertTrue(transport.state.settings.bypass)
+
+    def test_music_preset_on_narrowband_audio_and_existing_name_collision(self):
+        import student_dsp
+
+        sf.write(self.path, self.dry, 16_000, subtype="FLOAT")
+        transport = self.start(student_dsp, with_window=True)
+        self.load()
+        window = self.window
+        self.wait(window.presets.isEnabled)
+        legacy = (BandSettings(-2, 700, 1),)
+        self.assertTrue(window.preset_store.save("Warm", legacy))
+        window._fill_preset_menu()
+        factory, saved = [action for action in window.preset_menu.actions() if action.text() == "Warm"]
+        self.assertIn("Nyquist", factory.toolTip())
+        factory.trigger()
+        self.wait(lambda: transport.state.settings.bands == MUSIC_PRESETS["Warm"].for_sample_rate(16_000))
+        bands = transport.state.settings.bands
+        self.assertEqual(len(bands), 7)
+        self.assertTrue(all(band.enabled for band in bands[:-1]))
+        self.assertFalse(bands[-1].enabled)
+        self.assertFalse(transport.state.error)
+        saved.trigger()
+        self.wait(lambda: transport.state.settings.bands == legacy)
 
     def test_seven_band_editor_and_fir_layout(self):
         import student_dsp

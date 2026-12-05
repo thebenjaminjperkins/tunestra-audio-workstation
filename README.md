@@ -44,7 +44,7 @@ Click **Filters** to expand the sidebar with a list of bands and a preview of th
 
 Band edits apply during playback when they preserve FIR delay. **Reset EQ** restores the three-band preset. **Band table…** opens the full table for editing several bands together.
 
-**Presets** includes **Flat**, **Vocal Clarity**, and **60 Hz Notch**. Use **Save current bands…** to save a named preset locally. Loading a preset restores its band types, frequencies, gains, and enabled states. Master attenuation and bypass remain separate playback settings.
+**Presets** includes seven-band **Flat**, **Spoken Word**, **Bass Booster**, **Bass Reducer**, **Vocal Clarity**, **Warm**, **Bright**, and **Loudness**. Choose **Flat** to start with seven neutral bands, or use **Reset EQ** to return to the three startup bands. When you load a factory preset, bands at or above the current source’s Nyquist limit are disabled. **60 Hz Notch** is a single-band utility. Use **Save current bands…** to store a named preset locally. Presets preserve master attenuation and bypass.
 
 Choose bell, low or high shelf, low-pass, high-pass, notch, Butterworth low-pass or high-pass (orders 1–8), or linear-phase FIR low-pass or high-pass (15–129 odd taps). **Filter Analysis** shows magnitude, phase or group delay, poles and zeros, SOS coefficients or FIR taps, and the total FIR delay. FIR adds causal delay without changing the source duration. Original comparisons are delayed by that same amount while the FIR is active. Pause for edits that change FIR delay, including bypassing an active FIR.
 
