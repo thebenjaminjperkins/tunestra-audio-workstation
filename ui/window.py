@@ -189,6 +189,8 @@ class MainWindow(QMainWindow):
             action.setChecked(name == key)
         self.setStyleSheet(theme.stylesheet(self.palette_spec))
         self.spectrum.set_palette(self.palette_spec)
+        for fader in self.faders:
+            fader.set_palette(self.palette_spec)
         self._show_music_transport(self.transport.state)
         self.sidebar.set_palette(self.palette_spec)
         self.inspection.set_palette(self.palette_spec)
@@ -364,7 +366,8 @@ class MainWindow(QMainWindow):
             control.changed.connect(lambda i=index: self._fader_changed(i))
             control.kind_changed.connect(lambda kind, i=index: self._fader_kind_changed(i, kind))
             control.frequency_changed.connect(lambda hz, i=index: self._fader_frequency_changed(i, hz))
-            control.slider.sliderReleased.connect(self._finish_fader_drag)
+            control.parameter_changed.connect(lambda key, value, i=index: self._fader_parameter_changed(i, key, value))
+            control.interaction_finished.connect(self._finish_fader_drag)
             control.details.clicked.connect(lambda _, i=index: self._open_displayed_band(i))
             self.faders.append(control)
             self.gains[name] = control
@@ -712,8 +715,8 @@ class MainWindow(QMainWindow):
         if position < len(self._filter_order):
             index = self._filter_order[position]
             band = self._bands[index]
-            field = "gain_db" if band.kind in GAIN_FILTERS else "frequency_hz"
-            self._change_band(index, replace(band, **{field: self.faders[position].value()}))
+            if band.kind in GAIN_FILTERS:
+                self._change_band(index, replace(band, gain_db=self.faders[position].value()))
 
     def _fader_kind_changed(self, position, kind):
         if position < len(self._filter_order):
@@ -727,6 +730,11 @@ class MainWindow(QMainWindow):
         if position < len(self._filter_order):
             index = self._filter_order[position]
             self._change_band(index, replace(self._bands[index], frequency_hz=frequency))
+
+    def _fader_parameter_changed(self, position, key, value):
+        if position < len(self._filter_order):
+            index = self._filter_order[position]
+            self._change_band(index, replace(self._bands[index], **{key: value}))
 
     def _finish_fader_drag(self):
         state = self.transport.state
@@ -972,7 +980,7 @@ class MainWindow(QMainWindow):
         rate = state.info.sample_rate if state.info else 48_000
         named = state.settings.named_bands()
         configurable = "configurable_bands" in state.capabilities
-        dragging = any(fader.slider.isSliderDown() for fader in self.faders)
+        dragging = any(fader.interacting for fader in self.faders)
         key = (named, rate, adjustable, configurable, state.running, state.band_edit,
                state.error, state.message, state.settings.bypass, state.capabilities, dragging)
         if key == self._filter_key:
@@ -989,7 +997,7 @@ class MainWindow(QMainWindow):
             self._filter_order = tuple(index for index, _, _ in ordered)
         focused_fader = next(
             ((source, control) for position, source in enumerate(previous_order)
-             for control in ("slider", "spin", "frequency", "kind")
+             for control in ("slider", "spin", "frequency", "frequency_value", "frequency_multiplier", "kind", "parameter")
              if getattr(self.faders[position], control).hasFocus()), None
         ) if self._filter_order != previous_order else None
         self._displayed_bands = {index: (name, band) for index, name, band in ordered}
@@ -1004,14 +1012,14 @@ class MainWindow(QMainWindow):
             fader.setVisible(visible)
             fader.setEnabled(adjustable or configurable)
             fader.details.setVisible("eq" in state.capabilities)
-            fader.slider.setEnabled(adjustable)
-            fader.spin.setEnabled(adjustable)
             if visible:
                 source = self._filter_order[index]
                 set_band_color(fader.title, source)
                 fader.set_band(*self._displayed_bands[source], rate, configurable=configurable,
                                editable=configurable and adjustable,
                                latency_locked=state.running and not state.settings.bypass)
+                fader.slider.setEnabled(adjustable and fader.adjusts_gain)
+                fader.spin.setEnabled(adjustable and fader.adjusts_gain)
         if focused_fader is not None:
             source, control = focused_fader
             if source in self._filter_order:

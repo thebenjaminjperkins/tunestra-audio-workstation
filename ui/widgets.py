@@ -1,13 +1,12 @@
 """Small reusable controls with stable values and accessible text."""
-from math import log10
-
 from PySide6.QtCore import Qt, Signal, QSignalBlocker
 from PySide6.QtWidgets import (
     QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
     QSlider, QVBoxLayout, QWidget,
 )
 
-from contracts import FILTER_TYPES, GAIN_FILTERS, MAX_BANDS
+from contracts import FILTER_TYPES, GAIN_FILTERS, MAX_BANDS, Q_FILTERS
+from ui.frequency_controls import FrequencyControls
 
 
 def label(text, kind=None):
@@ -158,105 +157,168 @@ class Gain(Panel):
 class FilterFader(Gain):
     kind_changed = Signal(str)
     frequency_changed = Signal(float)
-    SHORT_TYPES = {"butter_lowpass": "Butter. LP", "butter_highpass": "Butter. HP"}
+    parameter_changed = Signal(str, object)
+    interaction_finished = Signal()
+    SHORT_TYPES = {"butter_lowpass": "Butter. LP", "butter_highpass": "Butter. HP",
+                   "fir_lowpass": "FIR LP", "fir_highpass": "FIR HP"}
 
     def __init__(self, name, band_index):
-        self.adjusts_gain = True
         super().__init__(name, "", -12, 12, 0, band_index)
-        self.body.setContentsMargins(5, 9, 5, 9)
-        self.body.setSpacing(3)
-        self.slider.setMinimumHeight(65)
-        self.spin.setStyleSheet("QDoubleSpinBox { padding: 4px 3px; }")
-        self.specs = QWidget()
-        row = QHBoxLayout(self.specs)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(4)
+        self.adjusts_gain = True
+        self._parameter = None
+        self.body.setContentsMargins(8, 8, 8, 8)
+        self.body.setSpacing(5)
+        for widget in (self.title, self.subtitle, self.slider, self.spin):
+            self.body.removeWidget(widget)
+
+        header = QHBoxLayout()
+        header.setSpacing(5)
+        header.addWidget(self.title)
+        header.addStretch()
         self.kind = QComboBox()
         self.kind.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.kind.setMinimumWidth(91)
-        self.kind.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.kind.setStyleSheet("QComboBox { padding: 4px 4px; }")
+        self.kind.setMinimumWidth(96)
+        self.kind.setStyleSheet("QComboBox { padding: 4px 5px; }")
         for value, title in FILTER_TYPES.items():
             self.kind.addItem(self.SHORT_TYPES.get(value, title), value)
             self.kind.setItemData(self.kind.count() - 1, title, Qt.ItemDataRole.ToolTipRole)
         self.kind.view().setMinimumWidth(self.kind.view().sizeHintForColumn(0) + 24)
         self.kind.currentIndexChanged.connect(lambda _: self.kind_changed.emit(self.kind.currentData()))
-        self.frequency = QDoubleSpinBox()
-        self.frequency.setDecimals(2)
-        self.frequency.setSuffix(" Hz")
-        self.frequency.setRange(0.01, 23_999.99)
-        self.frequency.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
-        self.frequency.setKeyboardTracking(False)
-        self.frequency.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        self.frequency.setStyleSheet("QDoubleSpinBox { padding: 4px 4px; }")
-        self.frequency.valueChanged.connect(self.frequency_changed)
-        row.addWidget(self.kind, 1)
-        row.addWidget(self.frequency)
-        self.body.insertWidget(2, self.specs)
-        self.specs.hide()
-        self.details = QPushButton("Details…")
-        self.body.addWidget(self.details)
+        header.addWidget(self.kind)
+        self.details = QPushButton("Details")
+        self.details.setStyleSheet("QPushButton { padding: 4px 6px; }")
+        header.addWidget(self.details)
+        self.body.addLayout(header)
+        self.body.addWidget(self.subtitle)
+
+        controls = QHBoxLayout()
+        controls.setSpacing(10)
+        controls.addStretch(1)
+        fader = QVBoxLayout()
+        fader.setSpacing(3)
+        fader.setAlignment(Qt.AlignmentFlag.AlignTop)
+        rail = QHBoxLayout()
+        rail.setSpacing(0)
+        self.slider.setFixedHeight(102)
+        self.slider.setToolTip("Drag or scroll to adjust gain. Double-click to reset.")
+        self.slider.sliderReleased.connect(self.interaction_finished)
+        scale = QVBoxLayout()
+        scale.setContentsMargins(0, 5, 1, 5)
+        for index, value in enumerate(("+12", "0", "−12")):
+            if index:
+                scale.addStretch()
+            marker = label(value, "muted")
+            marker.setAlignment(Qt.AlignmentFlag.AlignRight)
+            scale.addWidget(marker)
+        rail.addLayout(scale)
+        rail.addWidget(self.slider)
+        fader.addLayout(rail)
+        self.spin.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
+        self.spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.spin.setFixedWidth(76)
+        self.spin.setStyleSheet("QDoubleSpinBox { padding: 4px 3px; }")
+        self.gain_missing = label("— dB", "muted")
+        fader.addWidget(self.spin, alignment=Qt.AlignmentFlag.AlignHCenter)
+        fader.addWidget(self.gain_missing, alignment=Qt.AlignmentFlag.AlignHCenter)
+        self.gain_missing.hide()
+        controls.addLayout(fader)
+
+        specs_area = QWidget()
+        specs_area.setMaximumWidth(176)
+        specs = QVBoxLayout(specs_area)
+        specs.setContentsMargins(0, 0, 0, 0)
+        specs.setSpacing(5)
+        self.frequency_controls = FrequencyControls()
+        self.frequency = self.frequency_controls.readout
+        self.frequency_value = self.frequency_controls.value_dial
+        self.frequency_multiplier = self.frequency_controls.multiplier_dial
+        self.frequency_controls.changed.connect(self.frequency_changed)
+        self.frequency_controls.interaction_finished.connect(self.interaction_finished)
+        specs.addWidget(self.frequency_controls)
+        self.parameter_row = QWidget()
+        extra = QHBoxLayout(self.parameter_row)
+        extra.setContentsMargins(0, 0, 0, 0)
+        self.parameter_caption = label("", "muted")
+        self.parameter = QDoubleSpinBox()
+        self.parameter.setKeyboardTracking(False)
+        self.parameter.setStyleSheet("QDoubleSpinBox { padding: 3px 4px; }")
+        self.parameter.valueChanged.connect(self._change_parameter)
+        extra.addWidget(self.parameter_caption)
+        extra.addWidget(self.parameter, 1)
+        self.parameter_row.hide()
+        specs.addWidget(self.parameter_row)
+        specs.addStretch()
+        controls.addWidget(specs_area, 2)
+        controls.addStretch(1)
+        self.body.addLayout(controls)
+        self.body.addStretch()
+        self.kind.hide()
+        self.frequency_controls.hide()
+
+    @property
+    def interacting(self):
+        return self.slider.isSliderDown() or self.frequency_controls.interacting
+
+    def set_palette(self, palette):
+        self.frequency_controls.set_palette(palette)
 
     def set_band(self, name, band, rate, *, configurable, editable, latency_locked):
         self.title.setText(name.upper())
         self.subtitle.set_full_text(f"{FILTER_TYPES[band.kind]} · {frequency_text(band.frequency_hz)}")
-        self.details.setAccessibleName(f"{name} filter details")
-        self.adjusts_gain = band.kind in GAIN_FILTERS
         self.subtitle.setVisible(not configurable)
-        self.specs.setVisible(configurable)
+        self.details.setAccessibleName(f"{name} filter details")
+        self.details.setToolTip("Open filter response, poles, zeros, and full settings.")
+        self.adjusts_gain = band.kind in GAIN_FILTERS
+        self.slider.setAccessibleName(f"{name} gain slider")
+        self.spin.setAccessibleName(f"{name} gain in decibels")
+        self.spin.setVisible(self.adjusts_gain)
+        self.gain_missing.setVisible(not self.adjusts_gain)
+        self.set_value(band.gain_db if self.adjusts_gain else 0)
+
+        self.kind.setVisible(configurable)
         self.kind.setEnabled(editable)
         self.kind.setAccessibleName(f"{name} filter type")
         self.kind.setToolTip(FILTER_TYPES[band.kind] + (" · Pause to change FIR latency." if latency_locked else ""))
-        self.frequency.setVisible(self.adjusts_gain)
-        self.frequency.setEnabled(editable)
-        self.frequency.setAccessibleName(f"{name} center frequency")
-        self.frequency.setToolTip("Center or shelf frequency in hertz.")
-        with QSignalBlocker(self.kind), QSignalBlocker(self.frequency):
+        with QSignalBlocker(self.kind):
             for index, kind in enumerate(FILTER_TYPES):
                 changes_latency = kind.startswith("fir_") != band.kind.startswith("fir_")
                 self.kind.model().item(index).setEnabled(not (latency_locked and band.enabled and changes_latency))
             self.kind.setCurrentIndex(self.kind.findData(band.kind))
-            self.frequency.setMaximum(max(band.frequency_hz, rate / 2 - 0.01))
-            self.frequency.setValue(band.frequency_hz)
-        quantity = "gain" if self.adjusts_gain else "frequency"
-        self.slider.setAccessibleName(f"{name} {quantity} slider")
-        self.spin.setAccessibleName(f"{name} {quantity}")
-        self.slider.setToolTip("Double-click to reset gain." if self.adjusts_gain
-                               else "Adjust cutoff frequency on a logarithmic scale.")
-        self.low_hz = min(20.0, rate / 4, band.frequency_hz)
-        self.high_hz = max(self.low_hz * 1.01, min(20_000.0, rate / 2 - 0.01))
-        value = band.gain_db if self.adjusts_gain else band.frequency_hz
-        with QSignalBlocker(self.slider), QSignalBlocker(self.spin):
-            self.spin.setDecimals(1 if self.adjusts_gain else 2)
-            self.spin.setSuffix(" dB" if self.adjusts_gain else " Hz")
-            self.spin.setSingleStep(0.5 if self.adjusts_gain else 10)
-            self.spin.setRange(-12 if self.adjusts_gain else 0.01,
-                               12 if self.adjusts_gain else max(value, rate / 2 - 0.01))
-            self.slider.setRange(-24 if self.adjusts_gain else 0, 24 if self.adjusts_gain else 240)
-            self.slider.default = 0 if self.adjusts_gain else self._frequency_position(band.frequency_hz)
-            self.set_value(value)
-
-    def _frequency_position(self, hz):
-        return round(240 * log10(hz / self.low_hz) / log10(self.high_hz / self.low_hz))
-
-    def set_value(self, value):
-        if self.adjusts_gain:
-            super().set_value(value)
+        self.frequency_controls.setVisible(configurable)
+        self.frequency_controls.setEnabled(editable)
+        self.frequency_controls.set_names(name)
+        self.frequency_controls.set_frequency(band.frequency_hz, max(band.frequency_hz, rate / 2 - 0.01))
+        if configurable:
+            self._set_parameter(name, band, editable=editable, latency_locked=latency_locked and band.enabled)
         else:
-            with QSignalBlocker(self.slider), QSignalBlocker(self.spin):
-                self.slider.setValue(self._frequency_position(value))
-                self.spin.setValue(value)
+            self.parameter_row.hide()
 
-    def _slide(self, value):
-        if self.adjusts_gain:
-            super()._slide(value)
+    def _set_parameter(self, name, band, *, editable, latency_locked):
+        if band.kind in Q_FILTERS:
+            key, title, decimals, low, high, step = "q", "Q", 2, 0.25, 12, 0.05
+        elif band.kind.startswith("butter_"):
+            key, title, decimals, low, high, step = "order", "Order", 0, 1, 8, 1
+        elif band.kind.startswith("fir_"):
+            key, title, decimals, low, high, step = "taps", "Taps", 0, 15, 129, 2
         else:
-            self.set_value(self.low_hz * (self.high_hz / self.low_hz) ** (value / 240))
-            self.changed.emit()
+            self._parameter = None
+            self.parameter_row.hide()
+            return
+        self._parameter = key
+        self.parameter_caption.setText(title)
+        self.parameter.setAccessibleName(f"{name} {title}")
+        self.parameter.setEnabled(editable and not (key == "taps" and latency_locked))
+        self.parameter.setToolTip("Pause playback to change FIR latency." if key == "taps" and latency_locked else "")
+        with QSignalBlocker(self.parameter):
+            self.parameter.setDecimals(decimals)
+            self.parameter.setRange(low, high)
+            self.parameter.setSingleStep(step)
+            self.parameter.setValue(getattr(band, key))
+        self.parameter_row.show()
 
-    def _spin(self, value):
-        if self.adjusts_gain:
-            super()._spin(value)
-        else:
-            self.set_value(value)
-            self.changed.emit()
+    def _change_parameter(self, value):
+        if self._parameter == "taps":
+            value = int(value) | 1
+        elif self._parameter == "order":
+            value = int(value)
+        self.parameter_changed.emit(self._parameter, value)

@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QPoint, QPointF, QSettings, Qt
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QInputDialog
+from PySide6.QtWidgets import QApplication, QInputDialog, QStyle, QStyleOptionSlider
 import numpy as np
 import soundfile as sf
 
@@ -811,14 +811,17 @@ class ApplicationTest(unittest.TestCase):
         new_position = window._filter_order.index(6)
         fader = window.faders[new_position]
         self.assertFalse(fader.adjusts_gain)
-        self.assertEqual(fader.spin.value(), 300)
+        self.assertFalse(fader.slider.isEnabled())
+        self.assertEqual(fader.frequency.value(), 300)
         self.assertEqual(detail_window.windowTitle(), "Band 7 Filter")
         self.assertFalse(fader.kind.model().item(fader.kind.findData("fir_lowpass")).isEnabled())
-        fader.slider.setSliderDown(True)
-        fader.slider.setValue(fader.slider.maximum() - 12)
+        dial = fader.frequency_multiplier
+        center = dial.rect().center()
+        QTest.mousePress(dial, Qt.MouseButton.LeftButton, pos=center)
+        QTest.mouseMove(dial, center - QPoint(0, 6))
         self.wait(lambda: fields.band.frequency_hz > 8000)
         self.assertEqual(window._filter_order.index(6), new_position)
-        fader.slider.setSliderDown(False)
+        QTest.mouseRelease(dial, Qt.MouseButton.LeftButton, pos=center - QPoint(0, 6))
         self.wait(lambda: window._filter_order.index(6) == 6)
         self.assertEqual(detail_window.windowTitle(), "Band 7 Filter")
         fields.kind.setCurrentIndex(fields.kind.findData("fir_lowpass"))
@@ -871,10 +874,66 @@ class ApplicationTest(unittest.TestCase):
 
         bass.kind.setCurrentIndex(bass.kind.findData("highpass"))
         self.wait(lambda: not bass.adjusts_gain)
-        self.assertEqual(bass.spin.value(), 6200.5)
-        self.assertFalse(bass.frequency.isVisible())
+        self.assertEqual(bass.frequency.value(), 6200.5)
+        self.assertTrue(bass.frequency.isVisible())
+        self.assertFalse(bass.slider.isEnabled())
+        self.assertTrue(bass.gain_missing.isVisible())
+        self.assertTrue(bass.parameter_row.isVisible())
+        self.assertEqual(bass.parameter_caption.text(), "Q")
         self.assertEqual(transport.state.settings.bands[0].q, 1)
         self.assertIn("Bass · High-pass", window.inspection.parameters.text())
+        bass.parameter.setValue(1.45)
+        self.wait(lambda: transport.state.settings.bands[0].q == 1.45)
+        bass.kind.setCurrentIndex(bass.kind.findData("butter_highpass"))
+        self.wait(lambda: bass.parameter_caption.text() == "Order")
+        bass.parameter.setValue(6)
+        self.wait(lambda: transport.state.settings.bands[0].order == 6)
+
+    def test_hover_scroll_on_frequency_dial_crosses_decades_and_preserves_the_band(self):
+        import student_dsp
+
+        transport = self.start(student_dsp, with_window=True)
+        self.load()
+        window = self.window
+        bass = window.faders[0]
+        self.wait(bass.frequency.isEnabled)
+        self.assertFalse(bass.parameter_row.isVisible())
+        bass.frequency.setValue(999)
+        self.wait(lambda: transport.state.settings.bands is not None
+                  and transport.state.settings.bands[0].frequency_hz == 999)
+        dial = bass.frequency_value
+        dial.clearFocus()
+
+        def scroll(control):
+            pos = control.rect().center()
+            event = QWheelEvent(pos, control.mapToGlobal(pos), QPoint(), QPoint(0, 120),
+                                Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                                Qt.ScrollPhase.NoScrollPhase, False)
+            QApplication.sendEvent(control, event)
+
+        scroll(dial)
+        self.assertEqual(bass.frequency_controls.value_text.text(), "1.00")
+        self.assertEqual(bass.frequency_controls.multiplier_text.text(), "×1,000")
+        scroll(dial)
+        self.assertEqual(bass.frequency.value(), 1010)
+        self.assertFalse(dial.hasFocus())
+        self.assertEqual(window._filter_order, (0, 1, 2))
+        self.wait(lambda: window._filter_order == (1, 0, 2))
+        self.assertEqual(window.faders[1].title.text(), "BASS")
+
+        slider = window.faders[1].slider
+        slider.clearFocus()
+        scroll(slider)
+        self.wait(lambda: transport.state.settings.bands[0].gain_db > 0)
+        before_drag = slider.value()
+        option = QStyleOptionSlider()
+        slider.initStyleOption(option)
+        handle = slider.style().subControlRect(QStyle.ComplexControl.CC_Slider, option,
+                                              QStyle.SubControl.SC_SliderHandle, slider).center()
+        QTest.mousePress(slider, Qt.MouseButton.LeftButton, pos=handle)
+        QTest.mouseMove(slider, handle - QPoint(0, 12))
+        QTest.mouseRelease(slider, Qt.MouseButton.LeftButton, pos=handle - QPoint(0, 12))
+        self.wait(lambda: transport.state.settings.bands[0].gain_db > before_drag / 2)
 
     def test_looped_audition_wraps_and_keeps_both_spectra(self):
         fake = FakeDSP("eq", "spectrum", "music_spectrum")
