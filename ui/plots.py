@@ -335,7 +335,7 @@ class SpectrumPanel(Panel):
         compare = "master_compensated_spectrum" in self._capabilities
         self.original.setEnabled(available)
         self.processed.setEnabled(processed)
-        self.freeze.setEnabled(available)
+        self.freeze.setEnabled(available or (self.is_aurora and "music_spectrum" in self._capabilities))
         self.channel.setEnabled(available and self.channel.count() > 1)
         self.spectrogram_signal.model().item(1).setEnabled(processed)
         self.spectrogram_signal.setEnabled(self.is_spectrogram and processed)

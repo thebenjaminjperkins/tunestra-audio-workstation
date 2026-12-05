@@ -554,9 +554,10 @@ class ApplicationTest(unittest.TestCase):
         self.assertTrue(panel.aurora.timer.isActive())
         self.assertFalse(panel.spectrogram.isVisible())
         self.play()
-        for _ in range(10):
+        for _ in range(4096 // BLOCK_FRAMES):
             self.pump(BLOCK_FRAMES)
         self.wait(lambda: panel.aurora._energy[0] > 0.1)
+        self.assertIsNone(panel.result.music)
         self.assertGreater(panel.aurora._target[0], panel.aurora._target[2])
         panel.freeze.setChecked(True)
         self.assertFalse(panel.aurora.timer.isActive())

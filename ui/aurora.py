@@ -1,4 +1,5 @@
 """An audio-reactive aurora landscape driven by the measured spectrum."""
+from math import expm1
 from time import monotonic
 
 import numpy as np
@@ -8,8 +9,11 @@ from PySide6.QtWidgets import QSizePolicy, QWidget
 
 
 class AuroraView(QWidget):
-    WIDTH = 480
-    HEIGHT = 210
+    WIDTH = 384
+    HEIGHT = 168
+    FRAME_MS = 20
+    ATTACK_SECONDS = 0.045
+    RELEASE_SECONDS = 0.18
 
     def __init__(self):
         super().__init__()
@@ -30,12 +34,14 @@ class AuroraView(QWidget):
         self._target = np.zeros(3, dtype=np.float32)
         self._energy = np.zeros_like(self._target)
         self._last_input = 0.0
+        self._last_frame = monotonic()
         self._frozen = False
         self._scene_size = None
         self._sky = self._horizon = None
         self._pixels = np.zeros((self.HEIGHT, self.WIDTH, 4), dtype=np.uint8)
-        self._image = QImage()
-        self.timer = QTimer(self, interval=42)
+        self._image = QImage(self._pixels.data, self.WIDTH, self.HEIGHT,
+                             self.WIDTH * 4, QImage.Format.Format_RGBA8888_Premultiplied)
+        self.timer = QTimer(self, interval=self.FRAME_MS, timerType=Qt.TimerType.PreciseTimer)
         self.timer.timeout.connect(self._advance)
         self._compose()
 
@@ -43,17 +49,24 @@ class AuroraView(QWidget):
         if self._frozen:
             return
         music = display.music
-        spectrum = (display.output if processed else None) or display.original
-        if music is not None:
-            wet = music.output_db if processed else None
-            frequency = music.frequencies_hz
-            levels = wet if wet is not None else music.original_db
-        elif spectrum is not None:
+        spectrum = display.output if processed else display.original
+        music_levels = (music.output_db if processed else music.original_db) if music is not None else None
+        if spectrum is None and music_levels is None:
+            spectrum = display.original
+            music_levels = music.original_db if music is not None else None
+        # Raw FFT frames arrive sooner and avoid the Music view's time averaging.
+        if spectrum is not None:
             frequency, levels = spectrum.frequencies_hz, spectrum.magnitude_dbfs
+        elif music_levels is not None:
+            frequency = music.frequencies_hz
+            levels = music_levels
         else:
             return
         # Collapse both channels in linear power. The three regions drive separate visual features.
         powers = np.mean(10 ** (np.clip(levels, -120, 24) / 10), axis=1)
+        if spectrum is not None and spectrum.window == "hann":
+            powers /= 1.5  # Periodic Hann equivalent noise bandwidth in FFT bins.
+            powers[-1] *= 2  # Nyquist has no negative-frequency partner in the amplitude spectrum.
         for index, (low, high) in enumerate(((20, 250), (250, 2500), (2500, 20_001))):
             power = float(powers[(frequency >= low) & (frequency < high)].sum())
             db = 10 * np.log10(max(1e-12, power))
@@ -74,11 +87,13 @@ class AuroraView(QWidget):
         if frozen:
             self.timer.stop()
         elif self.isVisible():
+            self._last_frame = monotonic()
             self.timer.start()
 
     def showEvent(self, event):
         super().showEvent(event)
         if not self._frozen:
+            self._last_frame = monotonic()
             self.timer.start()
 
     def hideEvent(self, event):
@@ -86,9 +101,14 @@ class AuroraView(QWidget):
         super().hideEvent(event)
 
     def _advance(self):
-        target = self._target if monotonic() - self._last_input < 0.45 else 0
-        self._energy += 0.12 * (target - self._energy)
-        self._phase += 0.019 + 0.023 * self._energy[0]
+        now = monotonic()
+        elapsed = min(now - self._last_frame, 0.10)
+        self._last_frame = now
+        target = self._target if now - self._last_input < 0.20 else 0
+        attack = -expm1(-elapsed / self.ATTACK_SECONDS)
+        release = -expm1(-elapsed / self.RELEASE_SECONDS)
+        self._energy += np.where(target > self._energy, attack, release) * (target - self._energy)
+        self._phase += elapsed * (0.45 + 0.80 * self._energy[0])
         self._compose()
         self.update()
 
@@ -117,10 +137,12 @@ class AuroraView(QWidget):
             for channel, (edge_color, sky_color) in enumerate(zip(edge, sky)):
                 rgb[channel] += density * edge_color + tint * (sky_color - edge_color)
             total += density
-        self._pixels[..., :3] = np.moveaxis(np.clip(rgb / np.maximum(total, 1e-6), 0, 255), 0, -1)
-        self._pixels[..., 3] = np.clip(255 * (1 - np.exp(-1.65 * total)), 0, 242)
-        self._image = QImage(self._pixels.data, self.WIDTH, self.HEIGHT,
-                             self.WIDTH * 4, QImage.Format.Format_RGBA8888)
+        alpha = np.minimum(-np.expm1(-1.65 * total), 242 / 255)
+        # Store premultiplied pixels so Qt can blend the curtains directly over the sky.
+        scale = alpha / np.maximum(total, 1e-6)
+        for channel in range(3):
+            self._pixels[..., channel] = rgb[channel] * scale
+        self._pixels[..., 3] = 255 * alpha
 
     def _rebuild_landscape(self):
         self._scene_size = self.size()
