@@ -841,7 +841,7 @@ class ApplicationTest(unittest.TestCase):
         window.palette_actions["retro_crt"].trigger()
         panel.freeze.setChecked(True)
         cursor = panel.cursors[0]
-        QApplication.processEvents()
+        QTest.qWait(100)
         area = panel.screen.rect().translated(panel.screen.mapTo(window, QPoint()))
         capture = window.screen().grabWindow
         args = (window.winId(), area.x(), area.y(), area.width(), area.height())
@@ -1327,7 +1327,7 @@ class ApplicationTest(unittest.TestCase):
         QTest.mouseRelease(slider, Qt.MouseButton.LeftButton, pos=handle - QPoint(0, 12))
         self.wait(lambda: transport.state.settings.bands[0].gain_db > before_drag / 2)
 
-    def test_wide_equalizer_centers_the_default_bank_and_fits_seven_bands(self):
+    def test_equalizer_fills_the_dashboard_and_reflows_its_frequency_controls(self):
         import student_dsp
 
         self.start(student_dsp, with_window=True)
@@ -1335,23 +1335,33 @@ class ApplicationTest(unittest.TestCase):
         self.wait(window.add_band.isEnabled)
         window.palette_actions["retro_crt"].trigger()
         window.resize(1920, 1080)
-        QApplication.processEvents()
 
         strip = window.fader_strip
         master = window.gains["master"]
+        frequency = window.faders[0].frequency_controls
+        self.wait(lambda: frequency.readout.x() > frequency.knobs.x()
+                  and master.height() == strip.height() < 200)
         left = strip.mapTo(window, QPoint()).x()
         right = master.mapTo(window, QPoint(master.width(), 0)).x()
-        self.assertLessEqual(abs(left + right - window.width()), 2)
+        self.assertEqual(left, window.spectrum.mapTo(window, QPoint()).x())
         self.assertEqual(window.eq_controls.width(), right - left)
-        self.assertLess(window.faders[0].width(), 400)
+        self.assertEqual(master.height(), strip.height())
+        wide_height = strip.height()
 
         window.resize(960, 720)
-        QApplication.processEvents()
+        self.wait(lambda: frequency.readout.x() == frequency.knobs.x() and strip.height() > wide_height)
+        self.assertEqual(frequency.readout.x(), frequency.knobs.x())
+        self.assertLess(strip.height(), 240)
         self.assertEqual(strip.horizontalScrollBar().maximum(), 0)
         window.resize(1920, 1080)
         window._apply_bands(window._bands + tuple(BandSettings(0, hz, 1) for hz in (80, 480, 2800, 7800)))
         self.wait(window.faders[-1].isVisible)
         self.assertEqual(strip.horizontalScrollBar().maximum(), 0)
+        window.resize(960, 720)
+        self.wait(lambda: strip.horizontalScrollBar().maximum() > 0
+                  and strip.viewport().height() == strip.widget().height())
+        self.assertGreater(strip.horizontalScrollBar().maximum(), 0)
+        self.assertEqual(strip.viewport().height(), strip.widget().height())
 
     def test_looped_audition_wraps_and_keeps_both_spectra(self):
         fake = FakeDSP("eq", "spectrum", "music_spectrum")

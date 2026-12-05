@@ -1,9 +1,9 @@
 """Small reusable controls with stable values and accessible text."""
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal, QSignalBlocker
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal, QSignalBlocker
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
-    QSlider, QVBoxLayout, QWidget,
+    QScrollArea, QSlider, QVBoxLayout, QWidget,
 )
 
 from contracts import FILTER_TYPES, GAIN_FILTERS, MAX_BANDS, Q_FILTERS
@@ -177,6 +177,35 @@ class Gain(Panel):
         self.changed.emit()
 
 
+class FaderStrip(QScrollArea):
+    """Fit the visible faders vertically and scroll horizontally when needed."""
+
+    def __init__(self, channels):
+        super().__init__()
+        self.setWidgetResizable(True)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setWidget(channels)
+
+    def sizeHint(self):
+        minimum = self.widget().minimumSizeHint()
+        frame = 2 * self.frameWidth()
+        height = minimum.height() + frame
+        if minimum.width() + frame > self.width():
+            height += self.horizontalScrollBar().sizeHint().height()
+        return QSize(minimum.width() + frame, height)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self.updateGeometry()
+
+    def eventFilter(self, watched, event):
+        if watched is self.widget() and event.type() == QEvent.Type.LayoutRequest:
+            self.updateGeometry()
+        return super().eventFilter(watched, event)
+
+
 class FilterFader(Gain):
     kind_changed = Signal(str)
     frequency_changed = Signal(float)
@@ -184,15 +213,12 @@ class FilterFader(Gain):
     interaction_finished = Signal()
     SHORT_TYPES = {"butter_lowpass": "Butter. LP", "butter_highpass": "Butter. HP",
                    "fir_lowpass": "FIR LP", "fir_highpass": "FIR HP"}
-    MAX_WIDTH = 344
-
     def __init__(self, name, band_index):
         super().__init__(name, "", -12, 12, 0, band_index)
         self.adjusts_gain = True
         self._parameter = None
-        self.setMaximumWidth(self.MAX_WIDTH)
-        self.body.setContentsMargins(8, 9, 8, 9)
-        self.body.setSpacing(7)
+        self.body.setContentsMargins(8, 6, 8, 6)
+        self.body.setSpacing(4)
         for widget in (self.title, self.subtitle, self.slider, self.spin):
             self.body.removeWidget(widget)
 
@@ -217,14 +243,15 @@ class FilterFader(Gain):
         self.body.addWidget(self.subtitle)
 
         controls = QHBoxLayout()
-        controls.setSpacing(10)
+        controls.setSpacing(8)
         gain_area = QWidget()
+        gain_area.setMaximumWidth(118)
         fader = QVBoxLayout(gain_area)
         fader.setContentsMargins(0, 0, 0, 0)
         fader.setSpacing(4)
         rail = QHBoxLayout()
         rail.setSpacing(0)
-        self.slider.setFixedSize(34, 108)
+        self.slider.setFixedSize(34, 82)
         self.slider.setToolTip("Drag or scroll to adjust gain. Double-click to reset.")
         self.slider.sliderReleased.connect(self.interaction_finished)
         scale = QWidget()
@@ -255,10 +282,10 @@ class FilterFader(Gain):
         controls.addWidget(gain_area, 1)
 
         specs_area = QWidget()
-        specs_area.setMaximumWidth(185)
+        specs_area.setMaximumWidth(300)
         specs = QVBoxLayout(specs_area)
         specs.setContentsMargins(0, 0, 0, 0)
-        specs.setSpacing(5)
+        specs.setSpacing(3)
         self.frequency_controls = FrequencyControls()
         self.frequency = self.frequency_controls.readout
         self.frequency_value = self.frequency_controls.value_dial
@@ -267,6 +294,7 @@ class FilterFader(Gain):
         self.frequency_controls.interaction_finished.connect(self.interaction_finished)
         specs.addWidget(self.frequency_controls)
         self.parameter_row = QWidget()
+        self.parameter_row.setMaximumWidth(158)
         extra = QHBoxLayout(self.parameter_row)
         extra.setContentsMargins(0, 0, 0, 0)
         self.parameter_caption = label("", "muted")
@@ -277,7 +305,7 @@ class FilterFader(Gain):
         extra.addWidget(self.parameter_caption)
         extra.addWidget(self.parameter, 1)
         self.parameter_row.hide()
-        specs.addWidget(self.parameter_row)
+        specs.addWidget(self.parameter_row, alignment=Qt.AlignmentFlag.AlignRight)
         specs.addStretch()
         controls.addWidget(specs_area, 2)
         self.body.addLayout(controls)

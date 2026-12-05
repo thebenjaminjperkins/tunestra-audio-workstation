@@ -3,7 +3,7 @@ from math import cos, floor, log10, radians, sin
 
 from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen
-from PySide6.QtWidgets import QDial, QDoubleSpinBox, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QDial, QDoubleSpinBox, QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from ui import theme
 
@@ -14,7 +14,7 @@ class RelativeDial(QDial):
 
     def __init__(self):
         super().__init__()
-        self.setFixedSize(48, 48)
+        self.setFixedSize(44, 44)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setCursor(Qt.CursorShape.SizeVerCursor)
         self._palette = theme.CLASSIC
@@ -112,6 +112,9 @@ class FrequencyControls(QWidget):
 
     def __init__(self):
         super().__init__()
+        # Keep the compact minimum when the exact entry moves beside the dials.
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setMinimumWidth(118)
         self.value_dial = RelativeDial()
         self.multiplier_dial = RelativeDial()
         self.value_dial.setRange(100, 999)
@@ -136,13 +139,16 @@ class FrequencyControls(QWidget):
         self.value_dial.valueChanged.connect(self._set_dials_frequency)
         self.multiplier_dial.valueChanged.connect(self._set_dials_frequency)
 
-        layout = QVBoxLayout(self)
+        layout = QGridLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(3)
-        caption = QLabel("FREQUENCY")
-        caption.setProperty("caption", True)
-        layout.addWidget(caption, alignment=Qt.AlignmentFlag.AlignHCenter)
-        knobs = QHBoxLayout()
+        layout.setHorizontalSpacing(10)
+        layout.setVerticalSpacing(2)
+        layout.setColumnStretch(0, 1)
+        self.caption = QLabel("FREQUENCY")
+        self.caption.setProperty("caption", True)
+        self.knobs = QWidget()
+        knobs = QHBoxLayout(self.knobs)
+        knobs.setContentsMargins(0, 0, 0, 0)
         knobs.setSpacing(8)
         for dial, text in ((self.value_dial, self.value_text), (self.multiplier_dial, self.multiplier_text)):
             dial.sliderReleased.connect(self.interaction_finished)
@@ -154,9 +160,28 @@ class FrequencyControls(QWidget):
             column.addWidget(dial, alignment=Qt.AlignmentFlag.AlignHCenter)
             column.addWidget(text)
             knobs.addLayout(column)
-        layout.addLayout(knobs)
-        layout.addWidget(self.readout)
+        self._wide = None
+        self._arrange(False)
         self.set_frequency(1000, 23_999.99)
+
+    def _arrange(self, wide):
+        if wide == self._wide:
+            return
+        self._wide = wide
+        layout = self.layout()
+        for widget in (self.caption, self.knobs, self.readout):
+            layout.removeWidget(widget)
+        layout.addWidget(self.caption, 0, 0, 1, 2 if wide else 1,
+                         alignment=Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(self.knobs, 1, 0)
+        if wide:
+            layout.addWidget(self.readout, 1, 1, alignment=Qt.AlignmentFlag.AlignVCenter)
+        else:
+            layout.addWidget(self.readout, 2, 0)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._arrange(event.size().width() >= 236)
 
     @property
     def interacting(self):

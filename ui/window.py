@@ -7,7 +7,7 @@ from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QMainWindow,
-    QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QVBoxLayout, QWidget, QWidgetAction,
+    QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSlider, QVBoxLayout, QWidget, QWidgetAction,
 )
 
 from audio.transport import Transport
@@ -19,7 +19,7 @@ from ui.plots import FilterPanel, SpectrumPanel
 from ui.presets import FACTORY_NAMES, MUSIC_PRESETS, UTILITY_PRESETS, PresetStore
 from ui.visualizer_window import VisualizerWindow
 from ui.widgets import (
-    ElidedLabel, FilterFader, Gain, Panel, label, next_band_label, ordered_filters, save_path, set_band_color,
+    ElidedLabel, FaderStrip, FilterFader, Gain, Panel, label, next_band_label, ordered_filters, save_path, set_band_color,
 )
 
 MAX_SLIDER = 1_000_000
@@ -421,29 +421,17 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(group)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
-        toolbar_row = QHBoxLayout()
         self.eq_controls = self._eq_toolbar()
-        toolbar_row.addStretch()
-        toolbar_row.addWidget(self.eq_controls, 1)
-        toolbar_row.addStretch()
-        layout.addLayout(toolbar_row)
+        layout.addWidget(self.eq_controls)
         row = QHBoxLayout()
         row.setSpacing(8)
-        row.addStretch()
         layout.addLayout(row)
-        strip = QScrollArea()
-        strip.setWidgetResizable(True)
-        strip.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        strip.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        strip.setFixedHeight(240)
-        self.fader_strip = strip
         channels = QWidget()
-        strip.setWidget(channels)
         fader_row = QHBoxLayout(channels)
         fader_row.setContentsMargins(0, 0, 0, 0)
         fader_row.setSpacing(row.spacing())
-        self.fader_spacing = fader_row.spacing()
-        row.addWidget(strip, 1)
+        self.fader_strip = FaderStrip(channels)
+        row.addWidget(self.fader_strip, 1)
         self.gains = {}
         self.faders = []
         for index in range(MAX_BANDS):
@@ -458,11 +446,13 @@ class MainWindow(QMainWindow):
             self.faders.append(control)
             self.gains[name] = control
             fader_row.addWidget(control, 1)
-        self.gains["master"] = Gain("Master", "Output attenuation", -24, 0, -12)
-        self.gains["master"].body.setContentsMargins(8, 9, 8, 9)
-        self.gains["master"].setFixedWidth(144)
-        row.addWidget(self.gains["master"])
-        row.addStretch()
+        master = Gain("Master", "", -24, 0, -12)
+        master.subtitle.hide()
+        master.setAccessibleName("Master output attenuation")
+        master.setFixedWidth(144)
+        master.body.setContentsMargins(8, 6, 8, 6)
+        self.gains["master"] = master
+        row.addWidget(master)
         return group
 
     def _eq_toolbar(self):
@@ -1203,12 +1193,7 @@ class MainWindow(QMainWindow):
         self.add_band.setEnabled(configurable and adjustable and len(self._bands) < MAX_BANDS)
         self.sidebar_toggle.setEnabled("eq" in state.capabilities)
         self.sidebar.set_bands(tuple((index, *self._displayed_bands[index]) for index in self._filter_order))
-        count = len(named)
-        self.fader_strip.setVisible(count > 0)
-        strip_width = count * FilterFader.MAX_WIDTH + max(0, count - 1) * self.fader_spacing
-        self.fader_strip.setMaximumWidth(strip_width)
-        bank_width = strip_width + self.gains["master"].width() + (self.fader_spacing if count else 0)
-        self.eq_controls.setMaximumWidth(max(bank_width, self.eq_controls.minimumSizeHint().width()))
+        self.fader_strip.setVisible(bool(named))
         for index, fader in enumerate(self.faders):
             visible = index < len(named)
             fader.setVisible(visible)
