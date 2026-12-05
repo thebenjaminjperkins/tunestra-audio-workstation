@@ -135,6 +135,8 @@ class CrtDisplay(QGraphicsEffect):
             return False
         pos = event.position()
         dashboard = self.surface.window()
+        if dashboard.windowHandle() is not window:
+            return False
         origin = QPointF(self.surface.mapTo(dashboard, self.surface.rect().topLeft()))
         target = dashboard.childAt(pos.toPoint())
         inside = target is not None and self.surface.isAncestorOf(target)

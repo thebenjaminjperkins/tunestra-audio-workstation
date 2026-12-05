@@ -17,6 +17,7 @@ from ui.filter_design import FilterDesigner, FilterSettings
 from ui.filter_views import FilterSidebar
 from ui.plots import FilterPanel, SpectrumPanel
 from ui.presets import FACTORY_NAMES, MUSIC_PRESETS, UTILITY_PRESETS, PresetStore
+from ui.visualizer_window import VisualizerWindow
 from ui.widgets import (
     ElidedLabel, FilterFader, Gain, Panel, label, next_band_label, ordered_filters, save_path, set_band_color,
 )
@@ -49,6 +50,9 @@ class MainWindow(QMainWindow):
         self.peak_clipped = False
         self.palette_spec = theme.CLASSIC
         self.palette_actions = {}
+        self.visualizer_window = None
+        self._fullscreen_from_dock = False
+        self._visualizer_was_maximized = False
 
         self.setWindowTitle("DSP Equalizer")
         self.resize(1200, 800)
@@ -72,9 +76,11 @@ class MainWindow(QMainWindow):
         stack.setContentsMargins(0, 0, 0, 0)
         stack.setSpacing(8)
         self.spectrum = SpectrumPanel()
+        self.spectrum.pop_out.clicked.connect(self._toggle_visualizer_dock)
+        self.spectrum.fullscreen.clicked.connect(self._toggle_visualizer_fullscreen)
         self._attach_music_transport()
         self.content_layout = QHBoxLayout()
-        self.content_layout.addWidget(self.spectrum, 1)
+        self.content_layout.addWidget(self._visualizer_dock(), 1)
         self.sidebar = FilterSidebar()
         self.sidebar.open_band.connect(self._open_displayed_band)
         self.sidebar.pop_out.connect(self._pop_out_sidebar)
@@ -188,6 +194,8 @@ class MainWindow(QMainWindow):
         for name, action in self.palette_actions.items():
             action.setChecked(name == key)
         self.setStyleSheet(theme.stylesheet(self.palette_spec))
+        if self.visualizer_window is not None:
+            self.visualizer_window.setStyleSheet(self.styleSheet())
         self.spectrum.set_palette(self.palette_spec)
         for fader in self.faders:
             fader.set_palette(self.palette_spec)
@@ -626,9 +634,109 @@ class MainWindow(QMainWindow):
             self.sidebar.setVisible(self.sidebar_toggle.isChecked())
             self._fit_spectrum_controls()
 
+    def _visualizer_dock(self):
+        dock = QWidget()
+        self.visualizer_layout = QVBoxLayout(dock)
+        self.visualizer_layout.setContentsMargins(0, 0, 0, 0)
+        self.visualizer_layout.addWidget(self.spectrum)
+        self.visualizer_placeholder = Panel()
+        self.visualizer_placeholder.body.addStretch()
+        self.visualizer_placeholder.body.addWidget(label("Visualizer is in a separate window.", "muted"),
+                                                   alignment=Qt.AlignmentFlag.AlignHCenter)
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        show = QPushButton("Show window")
+        show.clicked.connect(self._show_visualizer_window)
+        buttons.addWidget(show)
+        dock_button = QPushButton("Dock visualizer")
+        dock_button.clicked.connect(self._dock_visualizer)
+        buttons.addWidget(dock_button)
+        buttons.addStretch()
+        self.visualizer_placeholder.body.addLayout(buttons)
+        self.visualizer_placeholder.body.addStretch()
+        self.visualizer_layout.addWidget(self.visualizer_placeholder)
+        self.visualizer_placeholder.hide()
+        return dock
+
+    def _visualizer_is_detached(self):
+        return self.visualizer_window is not None and self.spectrum.parentWidget() is self.visualizer_window
+
+    def _detach_visualizer(self):
+        if self.visualizer_window is None:
+            self.visualizer_window = VisualizerWindow(self, self.spectrum)
+            self.visualizer_window.setStyleSheet(self.styleSheet())
+            self.visualizer_window.closing.connect(self._dock_visualizer)
+            self.visualizer_window.layout_changed.connect(self._fit_spectrum_controls)
+            QShortcut(QKeySequence(Qt.Key.Key_Escape), self.visualizer_window,
+                      activated=self._exit_visualizer_fullscreen)
+            QShortcut(QKeySequence("Ctrl+Space"), self.visualizer_window, activated=self._play_pause)
+        window = self.visualizer_window
+        if not self._visualizer_is_detached():
+            if window.screen() is not self.screen():
+                window.setScreen(self.screen())
+            window.layout().addWidget(self.spectrum)
+            self.visualizer_placeholder.show()
+            self.spectrum.show()
+        return window
+
+    def _show_visualizer_window(self):
+        if self._visualizer_is_detached():
+            window = self.visualizer_window
+            if window.isMinimized():
+                window.setWindowState(window.windowState() & ~Qt.WindowState.WindowMinimized)
+            window.show()
+            window.raise_()
+            window.activateWindow()
+
+    def _dock_visualizer(self):
+        if not self._visualizer_is_detached():
+            return
+        self.visualizer_window.hide()
+        self.visualizer_layout.insertWidget(0, self.spectrum)
+        self.visualizer_window.setWindowState(Qt.WindowState.WindowNoState)
+        self.visualizer_placeholder.hide()
+        self.spectrum.show()
+        self._fullscreen_from_dock = False
+        self._fit_spectrum_controls()
+
+    def _toggle_visualizer_dock(self):
+        if self._visualizer_is_detached():
+            self._dock_visualizer()
+        else:
+            self._detach_visualizer().showNormal()
+            self._fit_spectrum_controls()
+            self._show_visualizer_window()
+
+    def _toggle_visualizer_fullscreen(self):
+        if self._visualizer_is_detached() and self.visualizer_window.isFullScreen():
+            self._exit_visualizer_fullscreen()
+            return
+        self._fullscreen_from_dock = not self._visualizer_is_detached()
+        window = self._detach_visualizer()
+        self._visualizer_was_maximized = not self._fullscreen_from_dock and window.isMaximized()
+        window.showFullScreen()
+        self._fit_spectrum_controls()
+        self._show_visualizer_window()
+
+    def _exit_visualizer_fullscreen(self):
+        if self._visualizer_is_detached() and self.visualizer_window.isFullScreen():
+            if self._fullscreen_from_dock:
+                self._dock_visualizer()
+            elif self._visualizer_was_maximized:
+                self.visualizer_window.showMaximized()
+            else:
+                self.visualizer_window.showNormal()
+
     def _fit_spectrum_controls(self):
-        docked = self.sidebar.parentWidget() is not self.analysis_window and self.sidebar_toggle.isChecked()
-        self.spectrum.compact_controls(docked and self.width() < 1110)
+        detached = self._visualizer_is_detached()
+        if detached:
+            compact = self.visualizer_window.width() < 920
+        else:
+            sidebar_docked = self.sidebar.parentWidget() is not self.analysis_window and self.sidebar_toggle.isChecked()
+            compact = self.width() < (1160 if sidebar_docked else 920)
+        self.spectrum.compact_controls(compact)
+        self.spectrum.set_window_controls(detached=detached,
+                                          fullscreen=detached and self.visualizer_window.isFullScreen())
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1130,6 +1238,7 @@ class MainWindow(QMainWindow):
         self._report_export(result)
 
     def closeEvent(self, event):
+        self._dock_visualizer()
         for window, _, _ in tuple(self.band_windows.values()):
             window.close()
         if self.analysis_window.isVisible():

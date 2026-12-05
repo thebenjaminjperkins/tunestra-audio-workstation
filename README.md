@@ -54,6 +54,8 @@ Choose bell, low or high shelf, low-pass, high-pass, notch, Butterworth low-pass
 
 Choose **Bass**, **Mids**, or **Treble** under **Zoom**, scroll over the plot to zoom around the pointer, or drag empty plot space to pan. **Full range** resets the view. The spectrum and difference plots share the same frequency range and cursor.
 
+Use **Pop out** in the visualizer header to move the current view to a separate window. **Fullscreen** fills the display hosting the visualizer. Press **Esc** to return to the previous window layout, or close the pop-out to dock the visualizer in the dashboard. Playback, zoom, theme, and **Freeze** carry through each move. **Ctrl+Space** still plays or pauses in the pop-out.
+
 Choose **Spectrogram** in the spectrum dropdown for a 12-second scrolling view. Time runs left to right, with the newest audio at **Now**. Frequency runs from low to high on a logarithmic axis, and color shows FFT-bin level in dBFS. Use **Signal** to switch between Original and Processed, **Channel** to inspect either channel, and **Freeze** to hold the view. Drag the color scale handles to adjust contrast, or hover over the image to read frequency and level. Seeking, stopping, or restarting a loop clears the history at the discontinuity.
 
 Choose **Theme → Northern Lights** for a night-sky palette across the app and an **Aurora** view. The curtains in Aurora respond to bass, midrange, and treble energy measured from the processed signal, or from the original signal during original-only playback.

@@ -671,6 +671,78 @@ class ApplicationTest(unittest.TestCase):
 
         self.assertTrue(capture(*args).toImage() == original.toImage(), "The live frame contains stale cursor pixels")
 
+    def test_visualizer_popout_fullscreen_and_dock_preserve_live_view(self):
+        import student_dsp
+
+        sf.write(self.path, np.tile(self.dry, (5, 1)), 48_000, subtype="FLOAT")
+        transport = self.start(student_dsp, with_window=True)
+        self.load()
+        window = self.window
+        panel = window.spectrum
+        home = panel.parentWidget()
+        window.palette_actions["retro_crt"].trigger()
+        panel.mode.setCurrentText("Spectrogram")
+        panel.zoom.setCurrentText("Mids")
+        limits = panel.spectrogram.viewRange()[1]
+        self.play()
+        for _ in range(5):
+            self.pump(BLOCK_FRAMES)
+        self.wait(lambda: panel.result is not None)
+        panel.freeze.setChecked(True)
+        held = panel.shown
+        panel.pop_out.click()
+        popout = window.visualizer_window
+        self.assertIs(panel.parentWidget(), popout)
+        self.assertTrue(window.visualizer_placeholder.isVisible())
+        self.assertTrue(popout.isVisible())
+        self.assertIs(panel.palette_spec, theme.RETRO_CRT)
+        self.assertTrue(panel.crt_display.isEnabled())
+        self.assertEqual(panel.mode.currentText(), "Spectrogram")
+        self.assertEqual(panel.zoom.currentText(), "Mids")
+        np.testing.assert_allclose(panel.spectrogram.viewRange()[1], limits)
+        for _ in range(4):
+            self.pump(BLOCK_FRAMES)
+        self.wait(lambda: panel.result is not held)
+        self.assertIs(panel.shown, held)
+
+        panel.fullscreen.click()
+        self.wait(lambda: popout.isFullScreen() and popout.isActiveWindow())
+        self.assertEqual(panel.fullscreen.text(), "Exit fullscreen")
+        self.assertTrue(panel.freeze.isChecked())
+        np.testing.assert_allclose(panel.spectrogram.viewRange()[1], limits)
+        viewport = panel.spectrogram.viewport()
+        pos = viewport.mapTo(popout, viewport.rect().center())
+        wheel = QWheelEvent(pos, popout.mapToGlobal(pos), QPoint(), QPoint(0, 120),
+                            Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                            Qt.ScrollPhase.NoScrollPhase, False)
+        QApplication.sendEvent(popout.windowHandle(), wheel)
+        low, high = panel.spectrogram.viewRange()[1]
+        self.assertLess(high - low, limits[1] - limits[0])
+        panel.zoom.setCurrentText("Mids")
+        with patch.object(transport, "send") as send:
+            QTest.keyClick(popout, Qt.Key.Key_Space, Qt.KeyboardModifier.ControlModifier)
+            send.assert_called_once_with("pause")
+        QTest.keyClick(popout, Qt.Key.Key_Escape)
+        self.wait(lambda: not popout.isFullScreen())
+        self.assertIs(panel.parentWidget(), popout)
+        self.assertTrue(popout.isVisible())
+
+        popout.close()
+        self.assertIs(panel.parentWidget(), home)
+        self.assertFalse(window.visualizer_placeholder.isVisible())
+        self.assertIs(panel.shown, held)
+        panel.fullscreen.click()
+        self.wait(lambda: popout.isFullScreen() and popout.isActiveWindow())
+        QTest.keyClick(popout, Qt.Key.Key_Escape)
+        self.wait(lambda: panel.parentWidget() is home)
+        self.assertEqual(transport.state.mode, "Playing")
+
+        panel.pop_out.click()
+        self.assertTrue(popout.isVisible())
+        self.assertFalse(popout.isFullScreen())
+        window.close()
+        self.assertFalse(popout.isVisible())
+
     def test_level_match_changes_only_the_listening_output_and_peak_meter_latches(self):
         import student_dsp
 

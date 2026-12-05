@@ -102,10 +102,21 @@ class SpectrumPanel(Panel):
         self.compensate = QCheckBox("Compensate Master")
         self.channel = QComboBox()
         self.channel.setAccessibleName("Spectrum channel")
-        for control in (self.mode, self.original, self.processed, self.compensate,
-                        self.channel, self.freeze):
+        self.trace_controls = QWidget()
+        trace_layout = QHBoxLayout(self.trace_controls)
+        trace_layout.setContentsMargins(0, 0, 0, 0)
+        for control in (self.original, self.processed, self.compensate, self.channel):
+            trace_layout.addWidget(control)
+        self.pop_out = QPushButton("Pop out")
+        self.fullscreen = QPushButton("Fullscreen")
+        self.set_window_controls(detached=False, fullscreen=False)
+        for control in (self.mode, self.trace_controls, self.freeze, self.pop_out, self.fullscreen):
             bar.addWidget(control)
-        self.body.addLayout(bar)
+        self.header_bar = bar
+        self.header = QVBoxLayout()
+        self.header.setSpacing(4)
+        self.header.addLayout(bar)
+        self.body.addLayout(self.header)
         self.frequency_tools = QWidget()
         tools = QBoxLayout(QBoxLayout.Direction.LeftToRight, self.frequency_tools)
         self.frequency_tools_layout = tools
@@ -315,8 +326,22 @@ class SpectrumPanel(Panel):
 
     def compact_controls(self, compact):
         direction = QBoxLayout.Direction.TopToBottom if compact else QBoxLayout.Direction.LeftToRight
-        self.frequency_tools_layout.setDirection(direction)
-        self.compensate.setText("Compensate" if compact else "Compensate Master")
+        if direction != self.frequency_tools_layout.direction():
+            self.frequency_tools_layout.setDirection(direction)
+            self.compensate.setText("Compensate" if compact else "Compensate Master")
+            if compact:
+                self.header_bar.removeWidget(self.trace_controls)
+                self.header.addWidget(self.trace_controls, alignment=Qt.AlignmentFlag.AlignRight)
+            else:
+                self.header.removeWidget(self.trace_controls)
+                self.header_bar.insertWidget(3, self.trace_controls)
+
+    def set_window_controls(self, *, detached, fullscreen):
+        self.pop_out.setText("Dock" if detached else "Pop out")
+        self.pop_out.setToolTip("Return the visualizer to the dashboard." if detached
+                                else "Move the visualizer to a separate window.")
+        self.fullscreen.setText("Exit fullscreen" if fullscreen else "Fullscreen")
+        self.fullscreen.setToolTip("Exit fullscreen (Esc)." if fullscreen else "Fill the display with the visualizer.")
 
     def clear(self):
         self.result = self.shown = None
@@ -378,6 +403,7 @@ class SpectrumPanel(Panel):
         self.graph.setVisible(analytical and not self.is_spectrogram)
         self.spectrogram.setVisible(self.is_spectrogram)
         self.aurora.setVisible(self.is_aurora)
+        self.trace_controls.setVisible(analytical)
         self.original.setVisible(analytical and not self.is_spectrogram)
         self.processed.setVisible(analytical and not self.is_spectrogram)
         self.compensate.setVisible(analytical)
