@@ -3,7 +3,10 @@ from time import monotonic
 
 import numpy as np
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QImage, QLinearGradient, QMouseEvent, QPainter, QPixmap, QRadialGradient, QWheelEvent
+from PySide6.QtGui import (
+    QColor, QImage, QLinearGradient, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap,
+    QRadialGradient, QWheelEvent,
+)
 from PySide6.QtWidgets import QApplication, QGraphicsEffect
 
 
@@ -26,6 +29,7 @@ class CrtDisplay(QGraphicsEffect):
         self._drag_from_surface = False
         self._scanline_ratio = None
         self._glass = None
+        self._aperture_bounds = None
         self._raster_key = None
         self._source_image = QImage()
         self._frozen = False
@@ -73,11 +77,39 @@ class CrtDisplay(QGraphicsEffect):
         col = np.clip(((sx + 1) * (.5 * width)).astype(np.int32), 0, width - 1)
         row = np.clip(((sy + 1) * (.5 * height)).astype(np.int32), 0, height - 1)
         self._lens = (row * width + col).astype(np.intp)
-        self._lens[(np.abs(sx) >= 1) | (np.abs(sy) >= 1)] = width * height
-        self._source = np.empty(width * height + 1, dtype=np.uint32)
-        self._source[-1] = 0xff0c100d
         self._frame = np.empty((height, width), dtype=np.uint32)
         self._lens_size = (width, height)
+
+    def _build_aperture(self, bounds):
+        radius = min(12, bounds.height() / 8, bounds.width() / 8)
+        self._recess = QPainterPath()
+        self._recess.addRoundedRect(bounds, radius, radius)
+        source = QPainterPath()
+        source.addRoundedRect(bounds.adjusted(1, 1, -1, -1), radius, radius)
+        polygon = source.toFillPolygon()
+        aperture = QPainterPath()
+        half_width, half_height = bounds.width() / 2, bounds.height() / 2
+        for index in range(1, len(polygon)):
+            start, end = polygon[index - 1], polygon[index]
+            steps = 1 + int((end - start).manhattanLength() / 24)
+            for step in range(steps):
+                point = start + (end - start) * (step / steps)
+                target_x = point.x() / half_width - 1
+                target_y = point.y() / half_height - 1
+                x, y = target_x, target_y
+                # Invert the same lens mapping used by the picture and pointer.
+                for _ in range(5):
+                    sx, sy = self._source_coordinates(x, y)
+                    x += target_x - sx
+                    y += target_y - sy
+                display = QPointF((x + 1) * half_width, (y + 1) * half_height)
+                if aperture.elementCount() == 0:
+                    aperture.moveTo(display)
+                else:
+                    aperture.lineTo(display)
+        aperture.closeSubpath()
+        self._aperture = aperture
+        self._aperture_bounds = bounds
 
     def _build_scanlines(self, ratio):
         # Build the beam pattern at device resolution to keep lines even at fractional display scales.
@@ -138,9 +170,9 @@ class CrtDisplay(QGraphicsEffect):
         width, height = source.width(), source.height()
         if self._lens_size != (width, height):
             self._build_lens(width, height)
-        self._source[:-1] = np.frombuffer(source.constBits(), dtype=np.uint32)
         # All lens indices are bounded. Clip mode avoids NumPy allocating a temporary output.
-        np.take(self._source, self._lens, out=self._frame, mode="clip")
+        np.take(np.frombuffer(source.constBits(), dtype=np.uint32),
+                self._lens, out=self._frame, mode="clip")
         self._screen = QImage(self._frame.data, width, height, width * 4, QImage.Format.Format_RGB32)
         self._halo, self._spill = self._phosphor_bloom(self._screen)
 
@@ -175,8 +207,13 @@ class CrtDisplay(QGraphicsEffect):
             self._build_scanlines(ratio)
         if self._glass is None:
             self._glass = self._build_glass()
+        if bounds != self._aperture_bounds:
+            self._build_aperture(bounds)
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.fillPath(self._recess, QColor("#171d16"))
+        painter.setClipPath(self._aperture, Qt.ClipOperation.IntersectClip)
         painter.drawImage(bounds, self._screen)
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
         painter.drawImage(bounds, self._halo)
@@ -188,6 +225,7 @@ class CrtDisplay(QGraphicsEffect):
         painter.drawTiledPixmap(bounds, self._scanlines)
         self._draw_sweep(painter, bounds)
         painter.drawImage(bounds, self._glass)
+        painter.strokePath(self._aperture, QPen(QColor(6, 12, 8, 68), 3))
         painter.restore()
 
     def source_point(self, point):
