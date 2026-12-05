@@ -94,10 +94,13 @@ class GainSlider(QSlider):
 class Gain(Panel):
     changed = Signal()
 
-    def __init__(self, name, subtitle, minimum, maximum, default, color):
+    def __init__(self, name, subtitle, minimum, maximum, default, band_index=None):
         super().__init__()
         self.title = label(name.upper(), "caption")
-        self.title.setStyleSheet(f"color: {color}")
+        if band_index is None:
+            self.title.setProperty("masterGain", True)
+        else:
+            self.title.setProperty("bandIndex", str(band_index))
         self.title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.subtitle = ElidedLabel(subtitle)
         self.subtitle.setProperty("muted", True)
@@ -139,9 +142,9 @@ class Gain(Panel):
 
 
 class FilterFader(Gain):
-    def __init__(self, name, color):
+    def __init__(self, name, band_index):
         self.adjusts_gain = True
-        super().__init__(name, "", -12, 12, 0, color)
+        super().__init__(name, "", -12, 12, 0, band_index)
         self.body.setContentsMargins(5, 9, 5, 9)
         self.body.setSpacing(4)
         self.slider.setMinimumHeight(65)

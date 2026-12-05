@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from audio.transport import Transport
-from contracts import GAIN_FILTERS, MAX_BANDS
+from contracts import BAND_NAMES, GAIN_FILTERS, MAX_BANDS
 from ui import theme
 from ui.filter_design import FilterDesigner, FilterSettings
 from ui.filter_views import FilterSidebar
@@ -45,11 +45,13 @@ class MainWindow(QMainWindow):
         self.filter_designer = None
         self.preset_store = PresetStore(preset_settings)
         self.peak_clipped = False
+        self.palette_spec = theme.CLASSIC
+        self.palette_actions = {}
 
         self.setWindowTitle("DSP Equalizer")
         self.resize(1200, 800)
         self.setMinimumSize(960, 640)
-        self.setStyleSheet(theme.STYLESHEET)
+        self.setStyleSheet(theme.stylesheet(self.palette_spec))
 
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -110,6 +112,8 @@ class MainWindow(QMainWindow):
         self.timer = QTimer(self, interval=25)
         self.timer.timeout.connect(self._poll)
         self.transport = transport if transport is not None else Transport()
+        saved_theme = self.preset_store.settings.value("appearance/theme", "classic")
+        self._select_theme(saved_theme if saved_theme in theme.PALETTES else "classic", save=False)
         self._poll()
         self.timer.start()
 
@@ -123,6 +127,15 @@ class MainWindow(QMainWindow):
         self.preset_menu = QMenu(self.presets)
         self.preset_menu.aboutToShow.connect(self._fill_preset_menu)
         self.presets.setMenu(self.preset_menu)
+        self.theme_button = QPushButton("Theme")
+        self.theme_button.setToolTip("Choose an appearance for the whole equalizer.")
+        theme_menu = QMenu(self.theme_button)
+        for key, palette in theme.PALETTES.items():
+            action = theme_menu.addAction(palette.name)
+            action.setCheckable(True)
+            action.triggered.connect(lambda _, selected=key: self._select_theme(selected))
+            self.palette_actions[key] = action
+        self.theme_button.setMenu(theme_menu)
         self.source = QComboBox()
         self.source.setAccessibleName("Audio source")
         self.source.addItems(["File", "System audio", "Sine sweep", "Pink noise"])
@@ -136,12 +149,33 @@ class MainWindow(QMainWindow):
         row.addWidget(self.open)
         row.addWidget(self.filename, 1)
         row.addWidget(self.presets)
+        row.addWidget(self.theme_button)
         row.addWidget(label("Source", "muted"))
         row.addWidget(self.source)
         row.addWidget(label("Output", "muted"))
         row.addWidget(self.output)
         panel.body.addLayout(row)
         return panel
+
+    def _select_theme(self, key, *, save=True):
+        self.palette_spec = theme.PALETTES[key]
+        for name, action in self.palette_actions.items():
+            action.setChecked(name == key)
+        self.setStyleSheet(theme.stylesheet(self.palette_spec))
+        self.spectrum.set_palette(self.palette_spec)
+        self.sidebar.set_palette(self.palette_spec)
+        self.inspection.set_palette(self.palette_spec)
+        for _, _, panel in self.band_windows.values():
+            panel.set_palette(self.palette_spec)
+        self._style_status(self.transport.state)
+        if save:
+            self.preset_store.settings.setValue("appearance/theme", key)
+
+    def _style_status(self, state):
+        color = self.palette_spec.error if state.error or state.backend_error else self.palette_spec.muted
+        self.backend.setStyleSheet(f"color: {color}")
+        if self.peak_clipped:
+            self.peak.setStyleSheet(f"color: {self.palette_spec.error}")
 
     def _fill_preset_menu(self):
         self.preset_menu.clear()
@@ -299,16 +333,16 @@ class MainWindow(QMainWindow):
         self.eq_layout = row
         self.gains = {}
         self.faders = []
-        for index, color in enumerate(theme.BAND_COLORS):
+        for index in range(MAX_BANDS):
             name = ("bass", "mid", "treble")[index] if index < 3 else f"band {index + 1}"
-            control = FilterFader(name.title(), color)
+            control = FilterFader(name.title(), index)
             control.changed.connect(lambda i=index: self._fader_changed(i))
             control.slider.sliderReleased.connect(self._finish_fader_drag)
             control.details.clicked.connect(lambda _, i=index: self._open_displayed_band(i))
             self.faders.append(control)
             self.gains[name] = control
             fader_row.addWidget(control, 1)
-        self.gains["master"] = Gain("Master", "Output attenuation", -24, 0, -12, theme.CYAN)
+        self.gains["master"] = Gain("Master", "Output attenuation", -24, 0, -12)
         self.gains["master"].body.setContentsMargins(8, 9, 8, 9)
         row.addWidget(self.gains["master"], 1)
 
@@ -374,7 +408,7 @@ class MainWindow(QMainWindow):
         self.music_transport.hide()
 
     def _show_music_transport(self, state):
-        available = (
+        available = not self.spectrum.is_aurora and (
             self.spectrum.is_music or state.loop is not None
             or state.audition_original or state.match_audition or state.live
         )
@@ -418,13 +452,10 @@ class MainWindow(QMainWindow):
         self.peak_meter.setRange(-60, 0)
         self.peak_meter.setValue(-60)
         self.peak_meter.setTextVisible(False)
-        self.peak_meter.setStyleSheet(
-            f"QProgressBar {{ background: {theme.GRID}; border: 0; }}"
-            f"QProgressBar::chunk {{ background: {theme.CYAN}; }}"
-        )
+        self.peak_meter.setProperty("peakMeter", True)
         self.clip = QPushButton("CLIP")
         self.clip.setToolTip("Output exceeded full scale. Click to clear the clipping indicator.")
-        self.clip.setStyleSheet(f"color: {theme.ERROR};")
+        self.clip.setProperty("clipIndicator", True)
         self.clip.clicked.connect(self._clear_clip)
         self.clip.hide()
         row.addWidget(self.audio_format)
@@ -542,6 +573,7 @@ class MainWindow(QMainWindow):
             fields.apply_band.connect(lambda band: self._change_band(index, band, immediate=True))
             fields.remove_band.connect(lambda: self._remove_band(index))
             panel = FilterPanel(band_index=index)
+            panel.set_palette(self.palette_spec)
             QShortcut(QKeySequence.StandardKey.Copy, panel.table,
                       context=Qt.ShortcutContext.WidgetWithChildrenShortcut,
                       activated=lambda: panel.copy_coefficients(selected_only=True))
@@ -684,7 +716,7 @@ class MainWindow(QMainWindow):
         if "configurable_bands" in self.transport.state.capabilities:
             self._apply_bands(None)
             return
-        for name in theme.BANDS:
+        for name in BAND_NAMES:
             self.gains[name].set_value(0)
         with QSignalBlocker(self.inspection.q):
             self.inspection.q.setValue(1.0)
@@ -875,8 +907,7 @@ class MainWindow(QMainWindow):
         routing = "" if state.live else state.device_message
         notes = [text for text in (state.backend_error, state.message, routing, capability) if text]
         self.backend.set_full_text(" · ".join(notes))
-        color = theme.ERROR if state.error or state.backend_error else theme.MUTED
-        self.backend.setStyleSheet(f"color: {color}")
+        self._style_status(state)
 
     def _update_filters(self, state, adjustable):
         rate = state.info.sample_rate if state.info else 48_000
@@ -976,10 +1007,10 @@ class MainWindow(QMainWindow):
                 if not self.peak_clipped and display.levels.over_full_scale.any():
                     self.peak_clipped = True
                     self.clip.show()
-                    self.peak.setStyleSheet(f"color: {theme.ERROR}")
+                    self.peak.setStyleSheet(f"color: {self.palette_spec.error}")
             if display.error:
                 self.backend.set_full_text(display.error)
-                self.backend.setStyleSheet(f"color: {theme.AMBER}")
+                self.backend.setStyleSheet(f"color: {self.palette_spec.heading}")
         try:
             result = self.transport.export_results.get_nowait()
         except Empty:

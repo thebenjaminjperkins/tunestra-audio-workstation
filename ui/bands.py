@@ -23,8 +23,8 @@ class BandEditor(QWidget):
         self.rate = 48_000
         self.analysis = None
         self.graph = graph
-        self.selected = graph.plot(pen=pg.mkPen(theme.AMBER, width=2), name="Selected band")
-        self.combined = graph.plot(pen=pg.mkPen(theme.CYAN, width=2), name="Combined EQ")
+        self.selected = graph.plot(pen=pg.mkPen(theme.CLASSIC.heading, width=2), name="Selected band")
+        self.combined = graph.plot(pen=pg.mkPen(theme.CLASSIC.accent, width=2), name="Combined EQ")
         self.band_key = None
         self.row_sources = []
         self.filter_designer = None
@@ -77,6 +77,11 @@ class BandEditor(QWidget):
             self.dirty = False
             self._fill(settings)
             self.note.clear()
+
+    def set_palette(self, palette):
+        theme.apply_plot(self.graph, palette)
+        self.selected.setPen(pg.mkPen(palette.heading, width=2))
+        self.combined.setPen(pg.mkPen(palette.accent, width=2))
 
     def _fill(self, settings):
         self.table.setRowCount(0)

@@ -9,7 +9,7 @@ from ui import theme
 from ui.widgets import frequency_text
 
 
-class NorthernLightsView(pg.PlotWidget):
+class SpectrogramView(pg.PlotWidget):
     HISTORY_SECONDS = 12
     COLUMNS_PER_SECOND = 24
     COLUMNS = HISTORY_SECONDS * COLUMNS_PER_SECOND
@@ -18,10 +18,10 @@ class NorthernLightsView(pg.PlotWidget):
     cursor_changed = Signal(str)
 
     def __init__(self):
-        super().__init__(background=theme.AURORA_COLORS[0])
+        super().__init__(background=theme.SPECTROGRAM_COLORS[0])
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         self.setMinimumHeight(132)
-        self.setAccessibleName("Northern Lights spectrogram")
+        self.setAccessibleName("Scrolling spectrogram")
         self.setToolTip("Time runs left to right. Scroll or drag vertically to zoom or pan in frequency.")
         plot = self.getPlotItem()
         plot.setMenuEnabled(False)
@@ -36,8 +36,8 @@ class NorthernLightsView(pg.PlotWidget):
             axis = plot.getAxis(side)
             axis.setSIPrefixEnableRanges(())
             axis.enableAutoSIPrefix(False)
-            axis.setPen(theme.GRID)
-            axis.setTextPen(theme.MUTED)
+            axis.setPen(theme.CLASSIC.grid)
+            axis.setTextPen(theme.CLASSIC.muted)
         plot.getAxis("left").setWidth(64)
         view = self.getViewBox()
         view.setMouseMode(pg.ViewBox.PanMode)
@@ -48,20 +48,24 @@ class NorthernLightsView(pg.PlotWidget):
         self.image = pg.ImageItem(axisOrder="row-major")
         plot.addItem(self.image, ignoreBounds=True)
         palette = pg.ColorMap(
-            [0, 0.16, 0.32, 0.48, 0.60, 0.74, 0.88, 1], theme.AURORA_COLORS
+            [0, 0.16, 0.32, 0.48, 0.60, 0.74, 0.88, 1], theme.SPECTROGRAM_COLORS
         )
         self.colorbar = pg.ColorBarItem(
             values=(-90, 0), colorMap=palette, width=14, label="Level (dBFS)",
             interactive=True, limits=(self.FLOOR_DB, 12), rounding=3,
-            pen=theme.MUTED, hoverPen=theme.TEXT, hoverBrush="#ffffff25",
+            pen=theme.CLASSIC.muted, hoverPen=theme.CLASSIC.text, hoverBrush="#ffffff25",
             colorMapMenu=False,
         )
         self.colorbar.setImageItem(self.image, insert_in=plot)
         axis = self.colorbar.getAxis("right")
-        axis.setTextPen(theme.MUTED)
-        axis.setPen(theme.GRID)
+        axis.setTextPen(theme.CLASSIC.muted)
+        axis.setPen(theme.CLASSIC.grid)
         self._cursor = pg.SignalProxy(self.scene().sigMouseMoved, rateLimit=25, slot=self._inspect)
         self.configure(1, (np.log10(20), np.log10(20_000)))
+
+    def set_palette(self, palette):
+        theme.apply_plot(self, palette, background=theme.SPECTROGRAM_COLORS[0])
+        theme.apply_axis(self.colorbar.getAxis("right"), palette)
 
     def configure(self, channels, bounds):
         self._bounds = bounds

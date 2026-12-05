@@ -9,17 +9,19 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 import pyqtgraph as pg
+from PySide6.QtGui import QColor
 
 from ui import theme
 from ui.bands import BandEditor
 from audio.analysis import grouped_music_spectrum
-from ui.northern_lights import NorthernLightsView
+from ui.aurora import AuroraView
+from ui.spectrogram import SpectrogramView
 from ui.widgets import ElidedLabel, Panel, fit_response_y, frequency_text, label, ordered_filters, save_path
 from contracts import EqualizerSettings, FILTER_TYPES, GAIN_FILTERS, MusicSpectrumConfig, SpectrumConfig
 
 
 def plot(y_title, y_units=None, *, frequency=False, legend=True):
-    widget = pg.PlotWidget(background=theme.PANEL)
+    widget = pg.PlotWidget(background=theme.CLASSIC.panel)
     widget.setMinimumHeight(100)
     widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
     item = widget.getPlotItem()
@@ -32,10 +34,10 @@ def plot(y_title, y_units=None, *, frequency=False, legend=True):
         axis = item.getAxis(side)
         axis.setSIPrefixEnableRanges(())
         axis.enableAutoSIPrefix(False)
-        axis.setPen(theme.GRID)
-        axis.setTextPen(theme.MUTED)
+        axis.setPen(theme.CLASSIC.grid)
+        axis.setTextPen(theme.CLASSIC.muted)
     if legend:
-        item.addLegend(offset=(10, 8), labelTextColor=theme.TEXT)
+        item.addLegend(offset=(10, 8), labelTextColor=theme.CLASSIC.text)
     return widget
 
 
@@ -81,12 +83,15 @@ class SpectrumPanel(Panel):
 
     def __init__(self):
         super().__init__()
+        self.palette_spec = theme.CLASSIC
+        self._prior_mode = "Raw"
         bar = QHBoxLayout()
-        bar.addWidget(label("SPECTRUM", "caption"))
+        self.display_heading = label("SPECTRUM", "caption")
+        bar.addWidget(self.display_heading)
         bar.addStretch()
         self.mode = QComboBox()
         self.mode.setAccessibleName("Spectrum display mode")
-        self.mode.addItems(("Raw", "Music", "Music Bars", "Northern Lights"))
+        self.mode.addItems(("Raw", "Music", "Music Bars", "Spectrogram"))
         self.original = QCheckBox("Original")
         self.original.setChecked(True)
         self.processed = QCheckBox("Processed")
@@ -127,15 +132,15 @@ class SpectrumPanel(Panel):
         controls.addWidget(self.averaging)
         controls.addWidget(self.difference)
         self.music_tools_layout.addWidget(self.music_controls)
-        self.northern_controls = QWidget()
-        northern_controls = QHBoxLayout(self.northern_controls)
-        northern_controls.setContentsMargins(0, 0, 0, 0)
-        self.northern_signal = QComboBox()
-        self.northern_signal.setAccessibleName("Northern Lights signal")
-        self.northern_signal.addItems(("Original", "Processed"))
-        northern_controls.addWidget(label("Signal", "muted"))
-        northern_controls.addWidget(self.northern_signal)
-        self.music_tools_layout.addWidget(self.northern_controls)
+        self.spectrogram_controls = QWidget()
+        spectrogram_controls = QHBoxLayout(self.spectrogram_controls)
+        spectrogram_controls.setContentsMargins(0, 0, 0, 0)
+        self.spectrogram_signal = QComboBox()
+        self.spectrogram_signal.setAccessibleName("Spectrogram signal")
+        self.spectrogram_signal.addItems(("Original", "Processed"))
+        spectrogram_controls.addWidget(label("Signal", "muted"))
+        spectrogram_controls.addWidget(self.spectrogram_signal)
+        self.music_tools_layout.addWidget(self.spectrogram_controls)
         self.music_tools_layout.addStretch()
         tools.addWidget(self.music_tools_row, 1)
         zoom_tools = QWidget()
@@ -160,24 +165,27 @@ class SpectrumPanel(Panel):
         self.graph.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         self.graph.setYRange(self.MIN_DB, self.MAX_DB, padding=0)
         self.graph.setLimits(yMin=self.MIN_DB, yMax=self.MAX_DB)
-        self.dry = self.graph.plot(pen=pg.mkPen(theme.ORIGINAL, width=2,
+        self.dry = self.graph.plot(pen=pg.mkPen(self.palette_spec.original, width=2,
                                               style=Qt.PenStyle.DashLine), name="Original")
-        self.wet = self.graph.plot(pen=pg.mkPen(theme.CYAN, width=2), name="Processed")
+        self.wet = self.graph.plot(pen=pg.mkPen(self.palette_spec.accent, width=2), name="Processed")
         self.dry_bars = pg.BarGraphItem(x=[], height=[], width=0.04,
-                                       brush=theme.ORIGINAL, pen=None)
-        self.wet_bars = pg.BarGraphItem(x=[], height=[], width=0.04, brush=theme.CYAN, pen=None)
+                                       brush=self.palette_spec.original, pen=None)
+        self.wet_bars = pg.BarGraphItem(x=[], height=[], width=0.04, brush=self.palette_spec.accent, pen=None)
         for bars in (self.dry_bars, self.wet_bars):
             self.graph.addItem(bars)
             bars.hide()
         self.body.addWidget(self.graph, 1)
-        self.northern_lights = NorthernLightsView()
-        self.body.addWidget(self.northern_lights, 1)
-        self.northern_lights.cursor_changed.connect(self.frequency_cursor.setText)
+        self.spectrogram = SpectrogramView()
+        self.body.addWidget(self.spectrogram, 1)
+        self.spectrogram.cursor_changed.connect(self.frequency_cursor.setText)
+        self.aurora = AuroraView()
+        self.body.addWidget(self.aurora, 1)
         self.delta_graph = plot("Processed − original", "dB", frequency=True, legend=False)
         self.delta_graph.setFixedHeight(132)
         self.delta_graph.setYRange(-24, 24, padding=0)
-        self.delta_graph.addItem(pg.InfiniteLine(pos=0, angle=0, pen=theme.MUTED))
-        self.delta = self.delta_graph.plot(pen=pg.mkPen(theme.AMBER, width=2))
+        self.delta_zero = pg.InfiniteLine(pos=0, angle=0, pen=self.palette_spec.muted)
+        self.delta_graph.addItem(self.delta_zero)
+        self.delta = self.delta_graph.plot(pen=pg.mkPen(self.palette_spec.heading, width=2))
         self.body.addWidget(self.delta_graph, 0)
         self.frequency_plots = (self.graph, self.delta_graph)
         self.cursors = []
@@ -188,7 +196,7 @@ class SpectrumPanel(Panel):
             graph.getAxis("left").setWidth(64)
             graph.getViewBox().setMouseMode(pg.ViewBox.PanMode)
             graph.getViewBox().sigXRangeChanged.connect(self._frequency_changed)
-            cursor = pg.InfiniteLine(angle=90, pen=pg.mkPen(theme.MUTED, width=1))
+            cursor = pg.InfiniteLine(angle=90, pen=pg.mkPen(self.palette_spec.muted, width=1))
             graph.addItem(cursor, ignoreBounds=True)
             cursor.hide()
             self.cursors.append(cursor)
@@ -197,7 +205,7 @@ class SpectrumPanel(Panel):
                 slot=lambda event, source=graph: self._inspect_frequency(source, event[0]),
             ))
         self.zoom.currentIndexChanged.connect(self._zoom_to_preset)
-        self.northern_lights.getViewBox().sigYRangeChanged.connect(self._frequency_changed)
+        self.spectrogram.getViewBox().sigYRangeChanged.connect(self._frequency_changed)
         footer = QHBoxLayout()
         self.caption = ElidedLabel("")
         self.caption.setProperty("muted", True)
@@ -210,8 +218,8 @@ class SpectrumPanel(Panel):
         self.compensate.toggled.connect(self._redraw)
         self.mode.currentIndexChanged.connect(self._mode_changed)
         self.channel.currentIndexChanged.connect(self._redraw)
-        self.northern_signal.currentIndexChanged.connect(self._northern_signal_changed)
-        self.freeze.toggled.connect(self._redraw)
+        self.spectrogram_signal.currentIndexChanged.connect(self._spectrogram_signal_changed)
+        self.freeze.toggled.connect(self._freeze)
         self.difference.toggled.connect(self._redraw)
         self.fft_size.currentIndexChanged.connect(self._music_changed)
         self.averaging.currentIndexChanged.connect(self._music_changed)
@@ -233,10 +241,10 @@ class SpectrumPanel(Panel):
         bounds = frequency_bounds(rate)
         self._setting_range = True
         try:
-            self.northern_lights.configure(channels, bounds)
+            self.spectrogram.configure(channels, bounds)
             if bounds == self._range:
                 limits = self.graph.viewRange()[0]
-                self.northern_lights.set_frequency_range(*limits, frequency_ticks(*limits))
+                self.spectrogram.set_frequency_range(*limits, frequency_ticks(*limits))
         finally:
             self._setting_range = False
         if bounds != self._range:
@@ -277,7 +285,7 @@ class SpectrumPanel(Panel):
             for graph in self.frequency_plots:
                 graph.setXRange(low, high, padding=0)
                 graph.getAxis("bottom").setTicks([ticks])
-            self.northern_lights.set_frequency_range(low, high, ticks)
+            self.spectrogram.set_frequency_range(low, high, ticks)
         finally:
             self._setting_range = False
 
@@ -298,20 +306,23 @@ class SpectrumPanel(Panel):
     def clear(self):
         self.result = self.shown = None
         self._group_input = self._group_output = None
-        self.northern_lights.reset_history()
+        self.spectrogram.reset_history()
+        self.aurora.reset_audio()
         self._redraw()
 
     def update_display(self, result):
         if result.original is not None or result.music is not None or result.music_error:
             self.result = result
             if not self.freeze.isChecked():
-                self.northern_lights.append(result)
+                self.spectrogram.append(result)
+                if self.is_aurora:
+                    self.aurora.feed(result, self._processed_available)
             self._redraw()
 
     def capabilities(self, caps, processed):
         if processed != self._processed_available:
-            with QSignalBlocker(self.northern_signal):
-                self.northern_signal.setCurrentIndex(int(processed))
+            with QSignalBlocker(self.spectrogram_signal):
+                self.spectrogram_signal.setCurrentIndex(int(processed))
         self._capabilities = caps
         self._processed_available = processed
         self._update_availability()
@@ -326,10 +337,10 @@ class SpectrumPanel(Panel):
         self.processed.setEnabled(processed)
         self.freeze.setEnabled(available)
         self.channel.setEnabled(available and self.channel.count() > 1)
-        self.northern_signal.model().item(1).setEnabled(processed)
-        self.northern_signal.setEnabled(self.is_northern_lights and processed)
+        self.spectrogram_signal.model().item(1).setEnabled(processed)
+        self.spectrogram_signal.setEnabled(self.is_spectrogram and processed)
         self.compensate.setEnabled(processed and compare and (
-            not self.is_northern_lights or self.northern_signal.currentIndex() == 1
+            not self.is_spectrogram or self.spectrogram_signal.currentIndex() == 1
         ))
         configurable = "configurable_music" in self._capabilities
         self.fft_size.setEnabled(configurable)
@@ -343,19 +354,56 @@ class SpectrumPanel(Panel):
     def _mode_changed(self, *_):
         music = self.is_music
         self.music_controls.setVisible(music)
-        self.northern_controls.setVisible(self.is_northern_lights)
-        self.graph.setVisible(not self.is_northern_lights)
-        self.northern_lights.setVisible(self.is_northern_lights)
-        self.original.setVisible(not self.is_northern_lights)
-        self.processed.setVisible(not self.is_northern_lights)
+        self.spectrogram_controls.setVisible(self.is_spectrogram)
+        analytical = not self.is_aurora
+        self.display_heading.setText("SPECTRUM" if analytical else "VISUALIZER")
+        self.frequency_tools.setVisible(analytical)
+        self.graph.setVisible(analytical and not self.is_spectrogram)
+        self.spectrogram.setVisible(self.is_spectrogram)
+        self.aurora.setVisible(self.is_aurora)
+        self.original.setVisible(analytical and not self.is_spectrogram)
+        self.processed.setVisible(analytical and not self.is_spectrogram)
+        self.compensate.setVisible(analytical)
+        self.channel.setVisible(analytical)
+        if self.is_aurora and self.result is not None:
+            self.aurora.feed(self.result, self._processed_available)
         self.frequency_cursor.setText("— Hz")
         self.graph.setLabel("left", "Band power (dB)" if music else "Amplitude (dBFS)")
-        self.dry.setPen(pg.mkPen(theme.ORIGINAL, width=1 if music else 2,
+        self.dry.setPen(pg.mkPen(self.palette_spec.original, width=1 if music else 2,
                                 style=Qt.PenStyle.SolidLine if music else Qt.PenStyle.DashLine))
-        self.wet.setPen(pg.mkPen(theme.CYAN, width=2))
-        self.wet.setFillBrush(pg.mkBrush(53, 217, 234, 35))
+        self.wet.setPen(pg.mkPen(self.palette_spec.accent, width=2))
+        fill = QColor(self.palette_spec.accent)
+        fill.setAlpha(35)
+        self.wet.setFillBrush(pg.mkBrush(fill))
         self.wet.setFillLevel(self.MIN_DB if music else None)
         self._update_availability()
+        self._redraw()
+
+    def set_palette(self, palette):
+        self.palette_spec = palette
+        for graph in self.frequency_plots:
+            theme.apply_plot(graph, palette)
+        self.spectrogram.set_palette(palette)
+        self.dry_bars.setOpts(brush=palette.original)
+        self.wet_bars.setOpts(brush=palette.accent)
+        self.delta.setPen(pg.mkPen(palette.heading, width=2))
+        self.delta_zero.setPen(palette.muted)
+        for cursor in self.cursors:
+            cursor.setPen(palette.muted)
+
+        aurora_index = self.mode.findText("Aurora")
+        if palette is theme.NORTHERN_LIGHTS and aurora_index < 0:
+            self._prior_mode = self.mode.currentText()
+            self.mode.addItem("Aurora")
+            self.mode.setCurrentText("Aurora")
+        elif palette is theme.CLASSIC and aurora_index >= 0:
+            if self.is_aurora:
+                self.mode.setCurrentText(self._prior_mode)
+            self.mode.removeItem(aurora_index)
+        self._mode_changed()
+
+    def _freeze(self, enabled):
+        self.aurora.set_frozen(enabled)
         self._redraw()
 
     @property
@@ -363,10 +411,14 @@ class SpectrumPanel(Panel):
         return self.mode.currentIndex() in (1, 2)
 
     @property
-    def is_northern_lights(self):
-        return self.mode.currentText() == "Northern Lights"
+    def is_spectrogram(self):
+        return self.mode.currentText() == "Spectrogram"
 
-    def _northern_signal_changed(self, *_):
+    @property
+    def is_aurora(self):
+        return self.mode.currentText() == "Aurora"
+
+    def _spectrogram_signal_changed(self, *_):
         self._update_availability()
         self._redraw()
 
@@ -381,8 +433,13 @@ class SpectrumPanel(Panel):
         if not self.freeze.isChecked():
             self.shown = self.result
         display = self.shown
-        if self.is_northern_lights:
-            self._redraw_northern_lights(display)
+        if self.is_aurora:
+            self.delta_graph.hide()
+            self.caption.set_full_text("Aurora responds to energy in the bass, mids, and treble.")
+            self.detail.clear()
+            return
+        if self.is_spectrogram:
+            self._redraw_spectrogram(display)
             return
         music_mode = self.is_music
         bars_mode = self.mode.currentIndex() == 2
@@ -476,17 +533,17 @@ class SpectrumPanel(Panel):
             details.append("Transition")
         self.detail.setText(" · ".join(details))
         self.detail.setToolTip(error or self.detail.text())
-        self.detail.setStyleSheet(f"color: {theme.AMBER if error or over else theme.MUTED}")
+        self.detail.setStyleSheet(f"color: {self.palette_spec.heading if error or over else self.palette_spec.muted}")
 
-    def _redraw_northern_lights(self, display):
+    def _redraw_spectrogram(self, display):
         self.delta_graph.hide()
         self.delta.clear()
         compensated = self.compensate.isEnabled() and self.compensate.isChecked()
-        signal = 2 if compensated else max(0, self.northern_signal.currentIndex())
+        signal = 2 if compensated else max(0, self.spectrogram_signal.currentIndex())
         channel = max(0, self.channel.currentIndex())
-        ready = self.northern_lights.show_signal(signal, channel)
+        ready = self.spectrogram.show_signal(signal, channel)
         self.caption.set_full_text(
-            f"{self.northern_lights.HISTORY_SECONDS} s history · {SpectrumConfig().fft_size:,}-point Hann FFT"
+            f"{self.spectrogram.HISTORY_SECONDS} s history · {SpectrumConfig().fft_size:,}-point Hann FFT"
             + (" · Master compensated" if compensated else "")
         )
         error = display.comparison_error if compensated and display else ""
@@ -500,7 +557,7 @@ class SpectrumPanel(Panel):
             detail = "" if ready else f"Waiting for {SpectrumConfig().fft_size:,} playback frames"
         self.detail.setText(detail)
         self.detail.setToolTip(error or detail)
-        self.detail.setStyleSheet(f"color: {theme.AMBER if error else theme.MUTED}")
+        self.detail.setStyleSheet(f"color: {self.palette_spec.heading if error else self.palette_spec.muted}")
 
     @staticmethod
     def _raw_trace(result):
@@ -514,6 +571,7 @@ class FilterPanel(Panel):
 
     def __init__(self, band_index=None):
         super().__init__()
+        self.palette_spec = theme.CLASSIC
         self.band_index = band_index
         self._filters = ()
         self._changing_response_range = False
@@ -610,8 +668,16 @@ class FilterPanel(Panel):
     def _set_response_bands(self):
         series = tuple((name, color) for _, name, _, color in self._filters)
         if self.band_index is None:
-            series += (("Combined", theme.CYAN),)
+            series += (("Combined", self.palette_spec.accent),)
         if series == self.response_series:
+            return
+        if self.response_series and [name for name, _ in series] == [
+                name for name, _ in self.response_series
+        ]:
+            for lines in self.response_lines:
+                for line, (_, color) in zip(lines, series):
+                    line.setPen(pg.mkPen(color, width=2))
+            self.response_series = series
             return
         self.response_series = series
         while self.band_toggles.count():
@@ -649,13 +715,13 @@ class FilterPanel(Panel):
         layout.addWidget(self.roots_controls)
         self.roots = plot("Imaginary")
         self.roots.setAspectLocked(True)
-        circle = QGraphicsEllipseItem(-1, -1, 2, 2)
-        self.roots.addItem(circle)
-        circle.setPen(pg.mkPen(theme.MUTED, style=Qt.PenStyle.DashLine))
+        self.unit_circle = QGraphicsEllipseItem(-1, -1, 2, 2)
+        self.roots.addItem(self.unit_circle)
+        self.unit_circle.setPen(pg.mkPen(self.palette_spec.muted, style=Qt.PenStyle.DashLine))
         self.poles = self.roots.plot(pen=None, symbol="x", symbolSize=11,
-                                    symbolBrush=theme.ERROR, name="Poles (×)")
+                                    symbolBrush=self.palette_spec.error, name="Poles (×)")
         self.zeros = self.roots.plot(pen=None, symbol="o", symbolSize=9,
-                                    symbolBrush=None, symbolPen=theme.CYAN, name="Zeros (○)")
+                                    symbolBrush=None, symbolPen=self.palette_spec.accent, name="Zeros (○)")
         self.roots.setRange(xRange=(-1.2, 1.2), yRange=(-1.2, 1.2), padding=0)
         layout.addWidget(self.roots, 1)
         self.roots_note = label("", "muted")
@@ -699,6 +765,26 @@ class FilterPanel(Panel):
         form.addRow("Engine target", self.parameters)
         self.tabs.addTab(tab, "Parameters")
 
+    def set_palette(self, palette):
+        self.palette_spec = palette
+        for graph in (self.magnitude, self.phase, self.roots):
+            theme.apply_plot(graph, palette)
+        self.unit_circle.setPen(pg.mkPen(palette.muted, style=Qt.PenStyle.DashLine))
+        self.poles.setSymbolBrush(palette.error)
+        self.zeros.setSymbolPen(palette.accent)
+        if self.band_index is None:
+            self.band_editor.set_palette(palette)
+        self._refresh_filter_colors()
+
+    def _refresh_filter_colors(self):
+        settings = self.snapshot.target_settings if self.snapshot else EqualizerSettings()
+        self._filters = tuple(
+            (index, name, band, color)
+            for (index, name, band), color in zip(ordered_filters(settings), self.palette_spec.bands)
+            if self.band_index is None or self.band_index == index
+        )
+        self._set_response_bands()
+
     def update_data(self, snapshot, inspection, caps):
         old_rate = self.snapshot.sample_rate if self.snapshot else None
         snapshot_changed = self.snapshot is not snapshot
@@ -707,13 +793,7 @@ class FilterPanel(Panel):
         self.snapshot = snapshot
         self.analysis = analysis
         self.has_analysis = "filter_analysis" in caps
-        settings = snapshot.target_settings if snapshot else EqualizerSettings()
-        self._filters = tuple(
-            (index, name, band, color)
-            for (index, name, band), color in zip(ordered_filters(settings), theme.BAND_COLORS)
-            if self.band_index is None or self.band_index == index
-        )
-        self._set_response_bands()
+        self._refresh_filter_colors()
         if self.band_index is None:
             self.tabs.setTabEnabled(self.band_tab, "configurable_bands" in caps)
         if snapshot is None:
@@ -724,7 +804,7 @@ class FilterPanel(Panel):
         else:
             heading = "Target response · Transition active" if snapshot.transition_active else "Target filters"
             self.magnitude.setTitle("Target response" if snapshot.transition_active else None,
-                                    color=theme.MUTED, size="11pt")
+                                    color=self.palette_spec.muted, size="11pt")
             count = len(self._filters)
             self.status.setText(f"{heading} · {count} {'filter' if count == 1 else 'filters'} · "
                                 f"{'EQ bypassed' if snapshot.target_settings.bypass else 'EQ active'}")

@@ -24,6 +24,7 @@ from dsp_adapter import Backend
 from tests.fakes import FakeDSP, FakeOutput, FakeSystemAudio
 from ui.window import MainWindow
 from ui.presets import PresetStore
+from ui import theme
 
 
 class ApplicationTest(unittest.TestCase):
@@ -61,6 +62,9 @@ class ApplicationTest(unittest.TestCase):
                                    device_provider=lambda: ((4, "Test Stereo"),) if with_device else ())
         self.addCleanup(self._shutdown)
         if with_window:
+            if preset_settings is None:
+                path = Path(self.folder.name) / "settings.ini"
+                preset_settings = QSettings(str(path), QSettings.Format.IniFormat)
             self.window = MainWindow(self.transport, preset_settings=preset_settings)
             self.window.show()
             self.addCleanup(self.window.close)
@@ -470,7 +474,7 @@ class ApplicationTest(unittest.TestCase):
         self.assertIsNone(spectrum.wet.getData()[1])
         self.assertIn("steady gain", spectrum.detail.text())
 
-    def test_northern_lights_tracks_channels_signal_zoom_and_freeze(self):
+    def test_spectrogram_tracks_channels_signal_zoom_and_freeze(self):
         import student_dsp
 
         rate = 48_000
@@ -480,15 +484,15 @@ class ApplicationTest(unittest.TestCase):
         transport = self.start(student_dsp, with_window=True)
         self.load()
         panel = self.window.spectrum
-        lights = panel.northern_lights
+        lights = panel.spectrogram
         self.play()
         for _ in range(8):
             self.pump(BLOCK_FRAMES)
         self.wait(lambda: panel.shown is not None and panel.shown.original is not None)
-        panel.mode.setCurrentText("Northern Lights")
+        panel.mode.setCurrentText("Spectrogram")
         self.assertTrue(lights.isVisible())
         self.assertFalse(panel.graph.isVisible())
-        self.assertEqual(panel.northern_signal.currentText(), "Processed")
+        self.assertEqual(panel.spectrogram_signal.currentText(), "Processed")
         self.assertEqual(lights.image.image.shape, (lights.FREQUENCIES, lights.COLUMNS))
         self.assertGreater(lights._centers[np.argmax(lights.image.image[:, -1])], 350)
         self.assertLess(lights._centers[np.argmax(lights.image.image[:, -1])], 400)
@@ -497,9 +501,9 @@ class ApplicationTest(unittest.TestCase):
         panel.channel.setCurrentText("Right")
         peak_frequency = lights._centers[np.argmax(lights.image.image[:, -1])]
         self.assertLess(abs(peak_frequency - 1500), 40)
-        panel.northern_signal.setCurrentText("Original")
+        panel.spectrogram_signal.setCurrentText("Original")
         self.assertAlmostEqual(float(lights.image.image[:, -1].max()), -6.02, places=2)
-        panel.northern_signal.setCurrentText("Processed")
+        panel.spectrogram_signal.setCurrentText("Processed")
         panel.compensate.setChecked(True)
         self.assertAlmostEqual(float(lights.image.image[:, -1].max()), -6.02, places=2)
 
@@ -522,6 +526,51 @@ class ApplicationTest(unittest.TestCase):
         self.wait(lambda: transport.state.mode == "Paused")
         transport.send("seek", 3000)
         self.wait(lambda: lights.image.image is None)
+
+    def test_northern_lights_theme_recolors_windows_and_reacts_to_audio(self):
+        import student_dsp
+
+        rate = 48_000
+        seconds = np.arange(20 * BLOCK_FRAMES) / rate
+        sf.write(self.path, 0.6 * np.sin(2 * np.pi * 125 * seconds), rate, subtype="DOUBLE")
+        settings = QSettings(str(Path(self.folder.name) / "appearance.ini"), QSettings.Format.IniFormat)
+        self.start(student_dsp, with_window=True, preset_settings=settings)
+        self.load()
+        window = self.window
+        panel = window.spectrum
+        self.wait(lambda: window.inspection.analysis is not None)
+        window.faders[0].details.click()
+        detailed = window.band_windows[0][2]
+
+        panel.mode.setCurrentText("Spectrogram")
+        window.palette_actions["northern_lights"].trigger()
+        self.assertIs(window.palette_spec, theme.NORTHERN_LIGHTS)
+        self.assertIs(detailed.palette_spec, theme.NORTHERN_LIGHTS)
+        self.assertIs(window.inspection.palette_spec, theme.NORTHERN_LIGHTS)
+        self.assertIn(theme.NORTHERN_LIGHTS.background, window.styleSheet())
+        self.assertEqual(settings.value("appearance/theme"), "northern_lights")
+        self.assertEqual(panel.mode.currentText(), "Aurora")
+        self.assertTrue(panel.aurora.isVisible())
+        self.assertTrue(panel.aurora.timer.isActive())
+        self.assertFalse(panel.spectrogram.isVisible())
+        self.play()
+        for _ in range(10):
+            self.pump(BLOCK_FRAMES)
+        self.wait(lambda: panel.aurora._energy[0] > 0.1)
+        self.assertGreater(panel.aurora._target[0], panel.aurora._target[2])
+        panel.freeze.setChecked(True)
+        self.assertFalse(panel.aurora.timer.isActive())
+        panel.freeze.setChecked(False)
+        self.assertTrue(panel.aurora.timer.isActive())
+
+        panel.mode.setCurrentText("Spectrogram")
+        self.assertTrue(panel.spectrogram.isVisible())
+        self.assertFalse(panel.aurora.timer.isActive())
+        panel.mode.setCurrentText("Aurora")
+        window.palette_actions["classic"].trigger()
+        self.assertEqual(panel.mode.currentText(), "Spectrogram")
+        self.assertEqual(panel.mode.findText("Aurora"), -1)
+        self.assertIs(detailed.palette_spec, theme.CLASSIC)
 
     def test_level_match_changes_only_the_listening_output_and_peak_meter_latches(self):
         import student_dsp

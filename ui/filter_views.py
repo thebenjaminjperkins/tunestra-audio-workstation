@@ -38,15 +38,15 @@ class FilterSidebar(Panel):
         self.summary.setLimits(yMin=-24, yMax=18)
         self.summary.getAxis("bottom").showLabel(False)
         self.summary.getAxis("left").setWidth(48)
-        self.curve = self.summary.plot(pen=pg.mkPen(theme.CYAN, width=2))
+        self.curve = self.summary.plot(pen=pg.mkPen(theme.CLASSIC.accent, width=2))
         self.body.addWidget(self.summary, 1)
         self.rows = []
-        for index, color in enumerate(theme.BAND_COLORS):
+        for index in range(MAX_BANDS):
             row = QWidget()
             layout = QHBoxLayout(row)
             layout.setContentsMargins(0, 0, 0, 0)
             name = label("", "caption")
-            name.setStyleSheet(f"color: {color}")
+            name.setProperty("bandIndex", str(index))
             readout = ElidedLabel("")
             button = QPushButton("↗")
             button.setFixedSize(29, 25)
@@ -59,6 +59,10 @@ class FilterSidebar(Panel):
             self.rows.append((row, name, readout, button))
         self._rate = None
         self._bands = None
+
+    def set_palette(self, palette):
+        theme.apply_plot(self.summary, palette)
+        self.curve.setPen(pg.mkPen(palette.accent, width=2))
 
     def set_bands(self, named_bands):
         if named_bands == self._bands:
