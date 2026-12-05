@@ -1,5 +1,11 @@
 """Application palettes and shared styling for the widgets and plots."""
 from dataclasses import dataclass
+from functools import lru_cache
+from math import log10
+from random import Random
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPixmap
 
 
 @dataclass(frozen=True)
@@ -39,7 +45,19 @@ RETRO_CRT = Palette(
     "#51574A", "#A4B39A", "#E8BE76", "#F1C27A", "#806541", "#403526", "#FF9C82", "#A8A18F",
     ("#E8BE76", "#B7F58B", "#BCC9F1", "#E0A7BB", "#95D7C7", "#F1DB9F", "#AED7B0"),
 )
-PALETTES = {"classic": CLASSIC, "northern_lights": NORTHERN_LIGHTS, "retro_crt": RETRO_CRT}
+PRISM = Palette(
+    "Prism", "#EAF0F8", "#FCFDFF", "#E6ECFC", "#4D45A1", "#202842", "#495572",
+    "#BEC9DF", "#626F8E", "#473581", "#45388A", "#9EAFE5", "#E0E6FF", "#A32853", "#707991",
+    ("#573794", "#2853AA", "#08708B", "#167451", "#896013", "#AA4B25", "#A53269"),
+    "qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #FFFFFF, stop:.63 #F8FAFF, stop:1 #F0F4FF)",
+)
+SKETCHED = Palette(
+    "Sketched", "#ECE5D5", "#F6F0E3", "#E7DFCB", "#39342E", "#302C27", "#5D564D",
+    "#A69A86", "#746B60", "#4A4036", "#4F4034", "#9E8C75", "#DFD4BD", "#923F33", "#807568",
+    ("#40362E", "#4B4944", "#5D483B", "#454D4C", "#615138", "#654945", "#514851"),
+)
+PALETTES = {"classic": CLASSIC, "northern_lights": NORTHERN_LIGHTS, "retro_crt": RETRO_CRT,
+            "prism": PRISM, "sketched": SKETCHED}
 CRT_GLASS = "#101C15"
 
 SPECTROGRAM_COLORS = (
@@ -50,6 +68,35 @@ CRT_SPECTROGRAM_COLORS = (
     CRT_GLASS, "#173322", "#245037", "#34704A",
     "#4E9254", "#82B862", "#C4E183", "#F1F6BB",
 )
+PRISM_SPECTROGRAM_COLORS = (
+    "#FCFDFF", "#E7DFF9", "#A9A5EB", "#657ED3", "#1D829E", "#217B65", "#AE6C14", "#8B2E54",
+)
+SKETCHED_SPECTROGRAM_COLORS = (
+    "#F6F0E3", "#EBE2D1", "#D1C6B3", "#B3A896", "#94897B", "#766C61", "#55504A", "#302C27",
+)
+
+
+def prism_brush(alpha=255):
+    """Color by log frequency in plot coordinates, including when zoomed."""
+    gradient = QLinearGradient(log10(20), 0, log10(20_000), 0)
+    for index, tone in enumerate(PRISM.bands):
+        color = QColor(tone)
+        color.setAlpha(alpha)
+        gradient.setColorAt(index / (len(PRISM.bands) - 1), color)
+    return QBrush(gradient)
+
+
+@lru_cache(maxsize=2)
+def paper_texture(transparent=False):
+    tile = QPixmap(128, 128)
+    tile.fill(Qt.GlobalColor.transparent if transparent else QColor(SKETCHED.panel))
+    random = Random(415)
+    with QPainter(tile) as painter:
+        for _ in range(900):
+            x, y = random.randrange(tile.width()), random.randrange(tile.height())
+            painter.setPen(QColor(85, 72, 58, random.randrange(4, 18)))
+            painter.drawLine(x, y, x + random.randrange(1, 5), y + random.randrange(2))
+    return tile
 
 
 def apply_axis(axis, palette):
@@ -61,12 +108,20 @@ def apply_axis(axis, palette):
 
 
 def apply_plot(graph, palette, *, background=None):
-    graph.setBackground(background or palette.panel)
+    if background is None and palette is SKETCHED:
+        background = QBrush(paper_texture())
+    graph.setBackground(background if background is not None else palette.panel)
     for side in ("left", "bottom"):
         apply_axis(graph.getAxis(side), palette)
     legend = graph.getPlotItem().legend
     if legend is not None:
         legend.setLabelTextColor(palette.text)
+        for _, label in legend.items:
+            label.setText(label.text)
+        surface = QColor(palette.panel) if palette in (PRISM, SKETCHED) else None
+        if surface is not None:
+            surface.setAlpha(230)
+        legend.setBrush(surface)
 
 
 def stylesheet(palette):
@@ -136,7 +191,35 @@ QProgressBar[peakMeter="true"] {{ background: {palette.grid}; border: 0; }}
 QProgressBar[peakMeter="true"]::chunk {{ background: {palette.accent}; }}
 {band_labels}
 """
-    return base + RETRO_CONTROLS if palette is RETRO_CRT else base
+    return base + {RETRO_CRT: RETRO_CONTROLS, PRISM: PRISM_CONTROLS, SKETCHED: SKETCHED_CONTROLS}.get(palette, "")
+
+
+PRISM_CONTROLS = """
+QFrame[panel="true"], QTabWidget::pane { border-radius: 9px; }
+QFrame#visualizerBezel {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #573794, stop:.18 #2853AA,
+                                stop:.37 #08708B, stop:.55 #167451, stop:.72 #B48121, stop:1 #A53269);
+}
+QPushButton, QToolButton, QComboBox, QDoubleSpinBox, QSpinBox, QTabBar::tab { border-radius: 7px; }
+QCheckBox::indicator { width: 12px; height: 12px; border: 1px solid #7586AD; border-radius: 4px; background: #FAFBFF; }
+QCheckBox::indicator:checked { background: #5449A7; border-color: #5449A7; }
+QCheckBox::indicator:checked:disabled { background: #989BB4; }
+"""
+
+SKETCHED_CONTROLS = """
+QFrame[panel="true"], QTabWidget::pane { border-color: #A99D89; border-radius: 2px; }
+QLabel[caption="true"] { font-family: serif; font-style: italic; }
+QPushButton, QToolButton, QComboBox, QDoubleSpinBox, QSpinBox, QTabBar::tab {
+    border-style: solid; border-right-color: #847864; border-bottom-color: #847864; border-radius: 1px;
+}
+QPushButton:pressed, QToolButton:pressed { background: #E3D9C4; }
+QCheckBox::indicator { width: 12px; height: 12px; border: 1px solid #786C5C; background: #FAF5EA; }
+QCheckBox::indicator:checked { background: #4E4840; }
+QCheckBox::indicator:checked:disabled { background: #928677; }
+QSlider::groove:horizontal, QSlider::groove:vertical { background: #BAB09F; }
+QSlider::handle:vertical { border-radius: 1px; border-top: 1px solid #716557; }
+QSlider::handle:horizontal { border-radius: 1px; }
+"""
 
 
 RETRO_CONTROLS = """

@@ -1,11 +1,13 @@
 """Small reusable controls with stable values and accessible text."""
-from PySide6.QtCore import Qt, Signal, QSignalBlocker
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal, QSignalBlocker
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
     QSlider, QVBoxLayout, QWidget,
 )
 
 from contracts import FILTER_TYPES, GAIN_FILTERS, MAX_BANDS, Q_FILTERS
+from ui import theme
 from ui.frequency_controls import FrequencyControls
 
 
@@ -65,6 +67,27 @@ class Panel(QFrame):
         self.body = QVBoxLayout(self)
         self.body.setContentsMargins(12, 9, 12, 9)
         self.body.setSpacing(6)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.palette().windowText().color() != QColor(theme.SKETCHED.text):
+            return
+        bounds = QRectF(self.rect()).adjusted(2.5, 2.5, -2.5, -2.5)
+        x, y, right, bottom = bounds.left(), bounds.top(), bounds.right(), bounds.bottom()
+        outline = QPainterPath(QPointF(x, y + .8))
+        outline.quadTo(x + bounds.width() * .52, y - 1.35, right - .5, y + .1)
+        outline.quadTo(right + 1, y + bounds.height() * .48, right, bottom - .6)
+        outline.quadTo(x + bounds.width() * .56, bottom + .85, x + .25, bottom)
+        outline.quadTo(x - .9, y + bounds.height() * .56, x, y + .8)
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.drawTiledPixmap(bounds, theme.paper_texture(transparent=True))
+            painter.setPen(QPen(QColor(79, 65, 51, 104), .85))
+            painter.drawPath(outline)
+            painter.setPen(QPen(QColor(82, 71, 56, 60), .8))
+            for offset in (0, 3, 6, 9):
+                painter.drawLine(QPointF(right - 6 - offset, bottom - 1),
+                                 QPointF(right - 1 - offset, bottom - 5))
 
 
 class ElidedLabel(QLabel):

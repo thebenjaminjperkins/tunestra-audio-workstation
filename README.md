@@ -70,6 +70,8 @@ Choose **Theme → Northern Lights** for a night-sky palette across the app and 
 
 Choose **Theme → Retro CRT** for an instrument-panel dashboard with raised keys, recessed readouts, and fader caps. The visualizer sits behind curved glass in every view, including Spectrogram and Aurora. Green highlights bloom like phosphor, and fine scanlines follow the display scale.
 
+Choose **Theme → Prism** for a light interface with processed traces and Music Bars colored by frequency. Its Spectrogram uses a separate color scale for level. **Theme → Sketched** puts the plots and controls on textured off-white paper with graphite outlines and a grayscale Spectrogram.
+
 The spectrum dropdown keeps the measurement views available in every theme. **Theme → Classic** returns to the original palette. The app remembers the selected theme.
 
 In **Music**, open **Loop / A–B**, seek to the desired in and out points, and click **Set loop start** and **Set loop end**. Enable **Loop**, press Play, then use **Listen to** to switch between **A · Original** and **B · Processed** while viewing both spectra. The selection applies as queued audio drains. For Music analysis to update, the passage must be at least as long as the chosen FFT window.

@@ -710,6 +710,29 @@ class ApplicationTest(unittest.TestCase):
         window.palette_actions["classic"].trigger()
         self.assertEqual(panel.mode.currentText(), "Music Bars")
 
+    def test_prism_and_sketched_style_the_same_plot_in_the_popout(self):
+        self.start(with_window=True)
+        window = self.window
+        panel = window.spectrum
+        panel.mode.setCurrentText("Music Bars")
+        window.palette_actions["prism"].trigger()
+        self.assertIs(panel.palette_spec, theme.PRISM)
+        self.assertEqual(panel.wet.opts["pen"].brush().style(), Qt.BrushStyle.LinearGradientPattern)
+        self.assertEqual(panel.wet_bars.opts["brush"].style(), Qt.BrushStyle.LinearGradientPattern)
+
+        panel.pop_out.click()
+        window.palette_actions["sketched"].trigger()
+        popup = window.visualizer_window
+        self.assertIs(panel.parentWidget(), popup)
+        self.assertIs(panel.palette_spec, theme.SKETCHED)
+        self.assertIs(window.inspection.palette_spec, theme.SKETCHED)
+        self.assertIn(theme.SKETCHED.background, popup.styleSheet())
+        self.assertEqual(panel.graph.backgroundBrush().style(), Qt.BrushStyle.TexturePattern)
+        self.assertEqual(panel.wet.opts["pen"].brush().style(), Qt.BrushStyle.SolidPattern)
+        self.assertEqual(panel.mode.currentText(), "Music Bars")
+        self.assertEqual(window.preset_store.settings.value("appearance/theme"), "sketched")
+        self.assertFalse(popup.grab().isNull())
+
     def test_retro_cursor_repaint_restores_the_original_frame(self):
         self.start(with_window=True, with_device=False)
         window = self.window
