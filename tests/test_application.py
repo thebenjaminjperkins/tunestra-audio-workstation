@@ -866,7 +866,7 @@ class ApplicationTest(unittest.TestCase):
         full_width = spectrum.screen.width()
         spectrum.response_toggle.click()
         self.wait(lambda: preview.isVisible() and spectrum.screen.width() < full_width)
-        self.assertEqual(preview.width(), preview.height())
+        self.assertEqual(preview.height(), spectrum.main_display.height())
         self.assertGreater(spectrum.screen.width(), preview.width() * 2)
 
         self.window.gains["master"].spin.setValue(-6)
@@ -885,6 +885,30 @@ class ApplicationTest(unittest.TestCase):
 
         spectrum.response_toggle.click()
         self.wait(lambda: not preview.isVisible() and spectrum.screen.width() == full_width)
+
+    def test_eq_response_screens_stay_aligned_on_resize_and_share_theme(self):
+        self.start(with_window=True)
+        window = self.window
+        spectrum = window.spectrum
+        preview = spectrum.response_preview
+        spectrum.response_toggle.click()
+        widths = []
+        for width, height in ((1024, 768), (1920, 1080), (1024, 768)):
+            window.resize(width, height)
+            QApplication.processEvents()
+            self.assertEqual(preview.y(), spectrum.main_display.y())
+            self.assertEqual(preview.height(), spectrum.main_display.height())
+            self.assertLess(preview.width(), spectrum.display_row.width() / 3)
+            widths.append(preview.width())
+        self.assertLess(widths[0], widths[1])
+        self.assertEqual(widths[0], widths[2])
+
+        for key, palette in theme.PALETTES.items():
+            window.palette_actions[key].trigger()
+            QApplication.processEvents()
+            self.assertEqual(preview.crt.isEnabled(), palette is theme.RETRO_CRT)
+            self.assertEqual(preview.graph.backgroundBrush(), spectrum.graph.backgroundBrush())
+            self.assertEqual(preview.frame.contentsMargins(), spectrum.main_display.frame.contentsMargins())
 
     def test_visualizer_popout_fullscreen_and_dock_preserve_live_view(self):
         import student_dsp

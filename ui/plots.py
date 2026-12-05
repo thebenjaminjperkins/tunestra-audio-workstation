@@ -74,11 +74,41 @@ def frequency_range(widget, rate, *, fixed=False):
         widget.setMouseEnabled(x=False, y=False)
 
 
-class ResponsePreview(Panel):
+class DisplayScreen(QFrame):
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("visualizerBezel")
+        self.frame = QVBoxLayout(self)
+        self.glass = QWidget()
+        self.glass.setObjectName("visualizerGlass")
+        self.glass.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.body = QVBoxLayout(self.glass)
+        self.body.setContentsMargins(0, 0, 0, 0)
+        self.body.setSpacing(6)
+        self.crt = CrtDisplay(self.glass)
+        self.glass.setGraphicsEffect(self.crt)
+        self.frame.addWidget(self.glass)
+
+    def style_glass(self, palette, graphs):
+        retro = palette is theme.RETRO_CRT
+        self.crt.setEnabled(retro)
+        self.frame.setContentsMargins(*(10, 8, 10, 8) if retro else (4, 4, 4, 4))
+        # A warped cursor can paint outside the source plot's narrow dirty rectangles.
+        update = (QGraphicsView.ViewportUpdateMode.FullViewportUpdate if retro
+                  else QGraphicsView.ViewportUpdateMode.MinimalViewportUpdate)
+        background = None if palette is theme.SKETCHED else theme.DISPLAY_SURFACES[palette]
+        for graph in graphs:
+            graph.setViewportUpdateMode(update)
+            theme.apply_plot(graph, palette, background=background)
+
+
+class ResponsePreview(DisplayScreen):
     """Show the combined transfer magnitude of the selected playback signal."""
 
     def __init__(self):
         super().__init__()
+        self.body.setContentsMargins(12, 9, 12, 9)
+        self.body.setSpacing(3)
         self.body.addWidget(label("EQ RESPONSE", "caption"))
         self.graph = plot("Gain", "dB", frequency=True, legend=False)
         self.graph.setAccessibleName("Combined equalizer magnitude response")
@@ -87,13 +117,14 @@ class ResponsePreview(Panel):
         self.graph.addItem(self.baseline, ignoreBounds=True)
         self.curve = self.graph.plot()
         self.body.addWidget(self.graph, 1)
-        self.status = label("", "muted")
+        self.status = ElidedLabel("")
+        self.status.setProperty("muted", True)
         self.body.addWidget(self.status)
-        self.setFixedSize(180, 180)
+        self.setFixedWidth(180)
         self.set_palette(theme.CLASSIC)
 
     def set_palette(self, palette):
-        theme.apply_plot(self.graph, palette)
+        self.style_glass(palette, (self.graph,))
         self.curve.setPen(pg.mkPen(palette.accent, width=2))
         self.baseline.setPen(pg.mkPen(palette.muted, style=Qt.PenStyle.DotLine))
 
@@ -121,7 +152,7 @@ class ResponsePreview(Panel):
             status = ("Response unavailable" if not available else
                       "Select an audio source" if not has_source else "Waiting for response")
         fit_response_y(self.graph, traces, 24)
-        self.status.setText(status)
+        self.status.set_full_text(status)
 
 
 class SpectrumPanel(Panel):
@@ -227,25 +258,16 @@ class SpectrumPanel(Panel):
         zoom_row.addWidget(self.zoom)
         tools.addWidget(zoom_tools)
         self.body.addWidget(self.frequency_tools)
-        bezel = QFrame()
-        bezel.setObjectName("visualizerBezel")
-        self.screen_frame = QVBoxLayout(bezel)
-        self.screen_frame.setContentsMargins(0, 0, 0, 0)
-        self.screen = QWidget()
-        self.screen.setObjectName("visualizerGlass")
-        self.screen.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        screen_layout = QVBoxLayout(self.screen)
-        screen_layout.setContentsMargins(0, 0, 0, 0)
-        screen_layout.setSpacing(6)
-        self.crt_display = CrtDisplay(self.screen)
-        self.screen.setGraphicsEffect(self.crt_display)
-        self.screen_frame.addWidget(self.screen)
+        self.main_display = DisplayScreen()
+        self.screen = self.main_display.glass
+        self.crt_display = self.main_display.crt
+        screen_layout = self.main_display.body
         self.display_row = QWidget()
         row = QHBoxLayout(self.display_row)
         row.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(bezel, 1)
+        row.addWidget(self.main_display, 1)
         self.response_preview = ResponsePreview()
-        row.addWidget(self.response_preview, alignment=Qt.AlignmentFlag.AlignVCenter)
+        row.addWidget(self.response_preview)
         self.response_preview.hide()
         self.response_toggle.toggled.connect(self._show_response)
         self.display_row.installEventFilter(self)
@@ -332,8 +354,8 @@ class SpectrumPanel(Panel):
         self.response_preview.setVisible(visible)
 
     def _fit_response_preview(self, size):
-        side = max(180, min(420, size.width() * 27 // 100, size.height()))
-        self.response_preview.setFixedSize(side, side)
+        width = max(180, min(size.width() * 29 // 100, size.height()))
+        self.response_preview.setFixedWidth(width)
 
     def eventFilter(self, watched, event):
         if (watched is self.display_row and event.type() == QEvent.Type.Resize
@@ -522,17 +544,7 @@ class SpectrumPanel(Panel):
         previous = self.palette_spec
         self.palette_spec = palette
         self.response_preview.set_palette(palette)
-        retro = palette is theme.RETRO_CRT
-        self.crt_display.setEnabled(retro)
-        margins = (10, 8, 10, 8) if retro else (0, 0, 0, 0)
-        self.screen_frame.setContentsMargins(*margins)
-        # A warped cursor can paint outside the source plot's narrow dirty rectangles.
-        update = (QGraphicsView.ViewportUpdateMode.FullViewportUpdate if retro
-                  else QGraphicsView.ViewportUpdateMode.MinimalViewportUpdate)
-        for graph in (*self.frequency_plots, self.spectrogram):
-            graph.setViewportUpdateMode(update)
-        for graph in self.frequency_plots:
-            theme.apply_plot(graph, palette, background=theme.CRT_GLASS if retro else None)
+        self.main_display.style_glass(palette, (*self.frequency_plots, self.spectrogram))
         self.spectrogram.set_palette(palette)
         self.dry_bars.setOpts(brush=palette.original)
         self.wet_bars.setOpts(brush=palette.accent)

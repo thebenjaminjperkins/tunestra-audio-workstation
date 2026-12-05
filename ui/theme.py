@@ -52,6 +52,8 @@ SKETCHED = Palette(
 PALETTES = {"classic": CLASSIC, "northern_lights": NORTHERN_LIGHTS, "retro_crt": RETRO_CRT,
             "sketched": SKETCHED}
 CRT_GLASS = "#101C15"
+DISPLAY_SURFACES = {CLASSIC: "#06182C", NORTHERN_LIGHTS: "#0C1428",
+                    RETRO_CRT: CRT_GLASS, SKETCHED: SKETCHED.panel}
 
 SPECTROGRAM_COLORS = (
     "#070D1F", "#122347", "#204795", "#543DB7",
@@ -114,6 +116,10 @@ def stylesheet(palette):
 QWidget {{ background: {palette.background}; color: {palette.text}; font-size: 13px; }}
 QFrame[panel="true"], QTabWidget::pane {{ background: {panel_surface}; border: 1px solid {palette.grid}; }}
 QFrame[panel="true"] QWidget {{ background: transparent; }}
+QFrame#visualizerBezel {{
+    background: {palette.background}; border: 1px solid {palette.grid}; border-radius: 4px;
+}}
+QWidget#visualizerGlass {{ background: {DISPLAY_SURFACES[palette]}; }}
 QLabel[caption="true"] {{ color: {palette.heading}; font-family: monospace; font-weight: bold; }}
 QLabel[muted="true"] {{ color: {palette.muted}; }}
 QLabel[readout="true"], QDoubleSpinBox, QTableWidget {{ font-family: monospace; }}
@@ -208,7 +214,6 @@ QFrame#visualizerBezel {
     border: 2px solid #181C15; border-top-color: #777762; border-left-color: #5E6252;
     border-radius: 11px;
 }
-QWidget#visualizerGlass { background: #101C15; }
 QPushButton, QToolButton, QComboBox, QTabBar::tab,
 QFrame[panel="true"] QPushButton, QFrame[panel="true"] QToolButton, QFrame[panel="true"] QComboBox {
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #D9CFB4, stop:.57 #B9AC91,
