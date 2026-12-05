@@ -120,6 +120,7 @@ QFrame#visualizerBezel {{
     background: {palette.background}; border: 1px solid {palette.grid}; border-radius: 4px;
 }}
 QWidget#visualizerGlass {{ background: {DISPLAY_SURFACES[palette]}; }}
+QWidget#responsePreview {{ border-left: 1px solid {palette.grid}; }}
 QLabel[caption="true"] {{ color: {palette.heading}; font-family: monospace; font-weight: bold; }}
 QLabel[muted="true"] {{ color: {palette.muted}; }}
 QLabel[readout="true"], QDoubleSpinBox, QTableWidget {{ font-family: monospace; }}

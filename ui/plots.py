@@ -82,7 +82,7 @@ class DisplayScreen(QFrame):
         self.glass = QWidget()
         self.glass.setObjectName("visualizerGlass")
         self.glass.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        self.body = QVBoxLayout(self.glass)
+        self.body = QHBoxLayout(self.glass)
         self.body.setContentsMargins(0, 0, 0, 0)
         self.body.setSpacing(6)
         self.crt = CrtDisplay(self.glass)
@@ -102,11 +102,14 @@ class DisplayScreen(QFrame):
             theme.apply_plot(graph, palette, background=background)
 
 
-class ResponsePreview(DisplayScreen):
+class ResponsePreview(QWidget):
     """Show the combined transfer magnitude of the selected playback signal."""
 
     def __init__(self):
         super().__init__()
+        self.setObjectName("responsePreview")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.body = QVBoxLayout(self)
         self.body.setContentsMargins(12, 9, 12, 9)
         self.body.setSpacing(3)
         self.body.addWidget(label("EQ RESPONSE", "caption"))
@@ -124,7 +127,6 @@ class ResponsePreview(DisplayScreen):
         self.set_palette(theme.CLASSIC)
 
     def set_palette(self, palette):
-        self.style_glass(palette, (self.graph,))
         self.curve.setPen(pg.mkPen(palette.accent, width=2))
         self.baseline.setPen(pg.mkPen(palette.muted, style=Qt.PenStyle.DotLine))
 
@@ -261,17 +263,17 @@ class SpectrumPanel(Panel):
         self.main_display = DisplayScreen()
         self.screen = self.main_display.glass
         self.crt_display = self.main_display.crt
-        screen_layout = self.main_display.body
-        self.display_row = QWidget()
-        row = QHBoxLayout(self.display_row)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(self.main_display, 1)
+        self.visualizer_pane = QWidget()
+        screen_layout = QVBoxLayout(self.visualizer_pane)
+        screen_layout.setContentsMargins(0, 0, 0, 0)
+        screen_layout.setSpacing(6)
+        self.main_display.body.addWidget(self.visualizer_pane, 1)
         self.response_preview = ResponsePreview()
-        row.addWidget(self.response_preview)
+        self.main_display.body.addWidget(self.response_preview)
         self.response_preview.hide()
         self.response_toggle.toggled.connect(self._show_response)
-        self.display_row.installEventFilter(self)
-        self.body.addWidget(self.display_row, 1)
+        self.screen.installEventFilter(self)
+        self.body.addWidget(self.main_display, 1)
         self.graph = plot("Amplitude", "dBFS", frequency=True)
         self.graph.setMinimumHeight(132)
         self.graph.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
@@ -336,6 +338,7 @@ class SpectrumPanel(Panel):
         self.channel.currentIndexChanged.connect(self._redraw)
         self.spectrogram_signal.currentIndexChanged.connect(self._spectrogram_signal_changed)
         self.freeze.toggled.connect(self._freeze)
+        self.freeze.toggled.connect(self.crt_display.set_frozen)
         self.difference.toggled.connect(self._redraw)
         self.fft_size.currentIndexChanged.connect(self._music_changed)
         self.averaging.currentIndexChanged.connect(self._music_changed)
@@ -350,7 +353,7 @@ class SpectrumPanel(Panel):
 
     def _show_response(self, visible):
         if visible:
-            self._fit_response_preview(self.display_row.size())
+            self._fit_response_preview(self.screen.size())
         self.response_preview.setVisible(visible)
 
     def _fit_response_preview(self, size):
@@ -358,7 +361,7 @@ class SpectrumPanel(Panel):
         self.response_preview.setFixedWidth(width)
 
     def eventFilter(self, watched, event):
-        if (watched is self.display_row and event.type() == QEvent.Type.Resize
+        if (watched is self.screen and event.type() == QEvent.Type.Resize
                 and self.response_toggle.isChecked()):
             self._fit_response_preview(event.size())
         return super().eventFilter(watched, event)
@@ -544,7 +547,7 @@ class SpectrumPanel(Panel):
         previous = self.palette_spec
         self.palette_spec = palette
         self.response_preview.set_palette(palette)
-        self.main_display.style_glass(palette, (*self.frequency_plots, self.spectrogram))
+        self.main_display.style_glass(palette, (*self.frequency_plots, self.spectrogram, self.response_preview.graph))
         self.spectrogram.set_palette(palette)
         self.dry_bars.setOpts(brush=palette.original)
         self.wet_bars.setOpts(brush=palette.accent)

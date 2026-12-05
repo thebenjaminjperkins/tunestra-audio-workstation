@@ -1,6 +1,8 @@
 """CRT optics and pointer correction for the visualizer glass."""
+from time import monotonic
+
 import numpy as np
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QLinearGradient, QMouseEvent, QPainter, QPixmap, QRadialGradient, QWheelEvent
 from PySide6.QtWidgets import QApplication, QGraphicsEffect
 
@@ -10,6 +12,7 @@ class CrtDisplay(QGraphicsEffect):
     VERTICAL_BOW = .05
     MAX_RASTER_WIDTH = 2560
     MAX_RASTER_HEIGHT = 1440
+    SWEEP_SECONDS = 5.5
     POINTER_EVENTS = frozenset({
         QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease,
         QEvent.Type.MouseButtonDblClick, QEvent.Type.MouseMove, QEvent.Type.Wheel,
@@ -23,7 +26,41 @@ class CrtDisplay(QGraphicsEffect):
         self._drag_from_surface = False
         self._scanline_ratio = None
         self._glass = None
+        self._raster_key = None
+        self._source_image = QImage()
+        self._frozen = False
+        self._sweep_elapsed = self.SWEEP_SECONDS / 3
+        self._sweep_started = None
+        self._sweep_timer = QTimer(self, interval=40)
+        self._sweep_timer.timeout.connect(self._advance_sweep)
         self.setEnabled(False)
+        self.enabledChanged.connect(self._sync_motion)
+        surface.installEventFilter(self)
+
+    def set_frozen(self, frozen):
+        self._frozen = frozen
+        self._sync_motion()
+
+    def _sync_motion(self):
+        moving = self.isEnabled() and self.surface.isVisible() and not self._frozen
+        if moving and self._sweep_started is None:
+            self._sweep_started = monotonic()
+            self._sweep_timer.start()
+        elif not moving and self._sweep_started is not None:
+            self._sweep_elapsed = self._sweep_time()
+            self._sweep_started = None
+            self._sweep_timer.stop()
+            self.update()
+
+    def _sweep_time(self):
+        elapsed = self._sweep_elapsed
+        if self._sweep_started is not None:
+            elapsed += monotonic() - self._sweep_started
+        return elapsed % self.SWEEP_SECONDS
+
+    def _advance_sweep(self):
+        if not self.surface.window().isMinimized():
+            self.update()
 
     def _source_coordinates(self, x, y):
         return x * (1 + self.HORIZONTAL_BOW * y ** 2), y * (1 + self.VERTICAL_BOW * x ** 2)
@@ -78,25 +115,23 @@ class CrtDisplay(QGraphicsEffect):
 
     @staticmethod
     def _phosphor_bloom(screen):
-        # Pick out the green phosphor in a small buffer, leaving neutral rulers and text sharp.
+        # Keep a tight halo around bright phosphor and a wider, dimmer spill in the glass.
         thumbnail = screen.scaled(max(1, screen.width() // 3), max(1, screen.height() // 3),
                                   Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
         rgb = np.frombuffer(thumbnail.bits(), dtype=np.uint32)
         red = ((rgb >> 16) & 255).astype(np.int16)
         green = ((rgb >> 8) & 255).astype(np.int16)
         blue = (rgb & 255).astype(np.int16)
-        glow = np.clip(green - np.maximum(red, blue) - 8, 0, 38).astype(np.uint32)
+        glow = np.clip((green - np.maximum(red, blue) - 9) * 2, 0, 58).astype(np.uint32)
         rgb[:] = 0xff000000 | ((glow // 2) << 16) | (glow << 8) | (glow // 3)
-        return thumbnail.scaled(max(1, thumbnail.width() // 2), max(1, thumbnail.height() // 2),
-                                Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        halo = thumbnail.scaled(max(1, thumbnail.width() // 2), max(1, thumbnail.height() // 2),
+                                 Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        spill = halo.scaled(max(1, halo.width() // 3), max(1, halo.height() // 3),
+                            Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        return halo, spill
 
-    def draw(self, painter):
-        pixmap = self.sourcePixmap(Qt.CoordinateSystem.LogicalCoordinates, mode=self.PixmapPadMode.NoPad)
-        if pixmap.isNull():
-            return
-        size = pixmap.deviceIndependentSize()
-        bounds = QRectF(0, 0, size.width(), size.height())
-        source = pixmap.toImage().convertToFormat(QImage.Format.Format_RGB32)
+    def _rasterize(self, image):
+        source = image.convertToFormat(QImage.Format.Format_RGB32)
         if source.width() > self.MAX_RASTER_WIDTH or source.height() > self.MAX_RASTER_HEIGHT:
             source = source.scaled(self.MAX_RASTER_WIDTH, self.MAX_RASTER_HEIGHT,
                                    Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
@@ -106,7 +141,35 @@ class CrtDisplay(QGraphicsEffect):
         self._source[:-1] = np.frombuffer(source.constBits(), dtype=np.uint32)
         # All lens indices are bounded. Clip mode avoids NumPy allocating a temporary output.
         np.take(self._source, self._lens, out=self._frame, mode="clip")
-        screen = QImage(self._frame.data, width, height, width * 4, QImage.Format.Format_RGB32)
+        self._screen = QImage(self._frame.data, width, height, width * 4, QImage.Format.Format_RGB32)
+        self._halo, self._spill = self._phosphor_bloom(self._screen)
+
+    def _draw_sweep(self, painter, bounds):
+        band = max(6, bounds.height() * .12)
+        travel = bounds.height() + 2 * band
+        center = self._sweep_time() / self.SWEEP_SECONDS * travel - band
+        sweep = QLinearGradient(0, center - band, 0, center + band)
+        sweep.setColorAt(0, QColor(0, 0, 0, 0))
+        sweep.setColorAt(.33, QColor(0, 0, 0, 26))
+        sweep.setColorAt(.55, QColor(145, 218, 161, 30))
+        sweep.setColorAt(.64, QColor(133, 205, 153, 12))
+        sweep.setColorAt(1, QColor(0, 0, 0, 0))
+        painter.fillRect(bounds.intersected(QRectF(0, center - band, bounds.width(), 2 * band)), sweep)
+
+    def draw(self, painter):
+        pixmap = self.sourcePixmap(Qt.CoordinateSystem.LogicalCoordinates, mode=self.PixmapPadMode.NoPad)
+        if pixmap.isNull():
+            return
+        size = pixmap.deviceIndependentSize()
+        bounds = QRectF(0, 0, size.width(), size.height())
+        # Qt can issue a new pixmap for an unchanged frame during the sweep.
+        key = pixmap.cacheKey()
+        if key != self._raster_key:
+            image = pixmap.toImage()
+            if image != self._source_image:
+                self._rasterize(image)
+                self._source_image = image
+            self._raster_key = key
         ratio = pixmap.devicePixelRatio()
         if ratio != self._scanline_ratio:
             self._build_scanlines(ratio)
@@ -114,11 +177,16 @@ class CrtDisplay(QGraphicsEffect):
             self._glass = self._build_glass()
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        painter.drawImage(bounds, screen)
+        painter.drawImage(bounds, self._screen)
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
-        painter.drawImage(bounds, self._phosphor_bloom(screen))
+        painter.drawImage(bounds, self._halo)
+        opacity = painter.opacity()
+        painter.setOpacity(.48 * opacity)
+        painter.drawImage(bounds, self._spill)
+        painter.setOpacity(opacity)
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
         painter.drawTiledPixmap(bounds, self._scanlines)
+        self._draw_sweep(painter, bounds)
         painter.drawImage(bounds, self._glass)
         painter.restore()
 
@@ -131,6 +199,9 @@ class CrtDisplay(QGraphicsEffect):
 
     def eventFilter(self, window, event):
         kind = event.type()
+        if window is self.surface and kind in (QEvent.Type.Show, QEvent.Type.Hide):
+            self._sync_motion()
+            return False
         if self._routing or not self.isEnabled() or kind not in self.POINTER_EVENTS:
             return False
         pos = event.position()

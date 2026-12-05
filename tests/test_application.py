@@ -736,7 +736,7 @@ class ApplicationTest(unittest.TestCase):
                              ("Spectrogram", panel.spectrogram)):
             panel.mode.setCurrentText(view)
             self.assertEqual(panel.mode.currentText(), view)
-            self.assertIs(widget.parentWidget(), panel.screen)
+            self.assertTrue(panel.screen.isAncestorOf(widget))
             self.assertTrue(widget.isVisible())
         panel.mode.setCurrentText("Music Bars")
 
@@ -839,6 +839,7 @@ class ApplicationTest(unittest.TestCase):
         window = self.window
         panel = window.spectrum
         window.palette_actions["retro_crt"].trigger()
+        panel.freeze.setChecked(True)
         cursor = panel.cursors[0]
         QApplication.processEvents()
         area = panel.screen.rect().translated(panel.screen.mapTo(window, QPoint()))
@@ -863,11 +864,11 @@ class ApplicationTest(unittest.TestCase):
         preview = spectrum.response_preview
         self.assertFalse(preview.isVisible())
         self.wait(lambda: preview.status.text() == "Includes master gain")
-        full_width = spectrum.screen.width()
+        full_width = spectrum.visualizer_pane.width()
         spectrum.response_toggle.click()
-        self.wait(lambda: preview.isVisible() and spectrum.screen.width() < full_width)
-        self.assertEqual(preview.height(), spectrum.main_display.height())
-        self.assertGreater(spectrum.screen.width(), preview.width() * 2)
+        self.wait(lambda: preview.isVisible() and spectrum.visualizer_pane.width() < full_width)
+        self.assertEqual(preview.height(), spectrum.visualizer_pane.height())
+        self.assertGreater(spectrum.visualizer_pane.width(), preview.width() * 2)
 
         self.window.gains["master"].spin.setValue(-6)
         self.window.gains["mid"].spin.setValue(8)
@@ -884,21 +885,22 @@ class ApplicationTest(unittest.TestCase):
         np.testing.assert_allclose(preview.curve.yData, -6)
 
         spectrum.response_toggle.click()
-        self.wait(lambda: not preview.isVisible() and spectrum.screen.width() == full_width)
+        self.wait(lambda: not preview.isVisible() and spectrum.visualizer_pane.width() == full_width)
 
-    def test_eq_response_screens_stay_aligned_on_resize_and_share_theme(self):
+    def test_eq_response_stays_aligned_inside_the_visualizer_glass(self):
         self.start(with_window=True)
         window = self.window
         spectrum = window.spectrum
         preview = spectrum.response_preview
         spectrum.response_toggle.click()
+        self.assertIs(preview.parentWidget(), spectrum.screen)
         widths = []
         for width, height in ((1024, 768), (1920, 1080), (1024, 768)):
             window.resize(width, height)
             QApplication.processEvents()
-            self.assertEqual(preview.y(), spectrum.main_display.y())
-            self.assertEqual(preview.height(), spectrum.main_display.height())
-            self.assertLess(preview.width(), spectrum.display_row.width() / 3)
+            self.assertEqual(preview.y(), spectrum.visualizer_pane.y())
+            self.assertEqual(preview.height(), spectrum.visualizer_pane.height())
+            self.assertLess(preview.width(), spectrum.screen.width() / 3)
             widths.append(preview.width())
         self.assertLess(widths[0], widths[1])
         self.assertEqual(widths[0], widths[2])
@@ -906,9 +908,35 @@ class ApplicationTest(unittest.TestCase):
         for key, palette in theme.PALETTES.items():
             window.palette_actions[key].trigger()
             QApplication.processEvents()
-            self.assertEqual(preview.crt.isEnabled(), palette is theme.RETRO_CRT)
+            self.assertEqual(spectrum.crt_display.isEnabled(), palette is theme.RETRO_CRT)
             self.assertEqual(preview.graph.backgroundBrush(), spectrum.graph.backgroundBrush())
-            self.assertEqual(preview.frame.contentsMargins(), spectrum.main_display.frame.contentsMargins())
+
+    def test_crt_sweep_animates_both_panes_and_stops_when_frozen(self):
+        self.start(with_window=True)
+        panel = self.window.spectrum
+        panel.response_toggle.click()
+        self.window.palette_actions["retro_crt"].trigger()
+        crt = panel.crt_display
+        self.wait(lambda: crt._sweep_timer.isActive())
+        QTest.qWait(100)
+        first = panel.screen.grab().toImage()
+        raster_key = crt._screen.cacheKey()
+        QTest.qWait(160)
+        next_frame = panel.screen.grab().toImage()
+        for pane in (panel.visualizer_pane, panel.response_preview):
+            x = round(pane.geometry().center().x() * first.devicePixelRatio())
+            self.assertNotEqual(first.copy(x, 0, 1, first.height()),
+                                next_frame.copy(x, 0, 1, next_frame.height()))
+        self.assertEqual(raster_key, crt._screen.cacheKey())
+        panel.freeze.setChecked(True)
+        self.assertFalse(crt._sweep_timer.isActive())
+        frozen = panel.screen.grab().toImage()
+        QTest.qWait(100)
+        self.assertEqual(frozen, panel.screen.grab().toImage())
+        panel.freeze.setChecked(False)
+        self.assertTrue(crt._sweep_timer.isActive())
+        self.window.palette_actions["classic"].trigger()
+        self.assertFalse(crt._sweep_timer.isActive())
 
     def test_visualizer_popout_fullscreen_and_dock_preserve_live_view(self):
         import student_dsp
