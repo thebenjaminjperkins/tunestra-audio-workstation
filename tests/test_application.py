@@ -573,6 +573,46 @@ class ApplicationTest(unittest.TestCase):
         self.assertEqual(panel.mode.findText("Aurora"), -1)
         self.assertIs(detailed.palette_spec, theme.CLASSIC)
 
+    def test_retro_theme_shows_live_crt_trace_and_restores_measurement_view(self):
+        import student_dsp
+
+        size = 4096
+        samples = .5 * np.sin(2 * np.pi * 1000 * np.arange(4 * size) / 48_000)
+        sf.write(self.path, samples, 48_000, subtype="DOUBLE")
+        self.start(student_dsp, with_window=True)
+        self.load()
+        window = self.window
+        panel = window.spectrum
+        panel.mode.setCurrentText("Music Bars")
+        window.palette_actions["retro_crt"].trigger()
+        self.assertIs(window.palette_spec, theme.RETRO_CRT)
+        self.assertIs(window.inspection.palette_spec, theme.RETRO_CRT)
+        self.assertEqual(window.preset_store.settings.value("appearance/theme"), "retro_crt")
+        self.assertTrue(panel.crt.isVisible())
+        self.assertFalse(panel.graph.isVisible())
+        self.play()
+        for _ in range(size // BLOCK_FRAMES):
+            self.pump(BLOCK_FRAMES)
+        self.wait(lambda: panel.crt._levels is not None)
+        peak = 10 ** panel.crt._log_grid[np.argmax(panel.crt._levels)]
+        self.assertAlmostEqual(peak, 1000, delta=25)
+        self.assertFalse(panel.crt.grab().isNull())
+
+        panel.freeze.setChecked(True)
+        stamp = panel.crt._stamp
+        for _ in range(size // BLOCK_FRAMES):
+            self.pump(BLOCK_FRAMES)
+        self.wait(lambda: panel.result.stamp != stamp)
+        self.assertEqual(panel.crt._stamp, stamp)
+        panel.freeze.setChecked(False)
+        self.assertEqual(panel.crt._stamp, panel.result.stamp)
+
+        window.palette_actions["northern_lights"].trigger()
+        self.assertTrue(panel.aurora.isVisible())
+        self.assertEqual(panel.mode.findText("CRT Spectrum"), -1)
+        window.palette_actions["classic"].trigger()
+        self.assertEqual(panel.mode.currentText(), "Music Bars")
+
     def test_level_match_changes_only_the_listening_output_and_peak_meter_latches(self):
         import student_dsp
 

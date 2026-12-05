@@ -15,6 +15,7 @@ from ui import theme
 from ui.bands import BandEditor
 from audio.analysis import grouped_music_spectrum
 from ui.aurora import AuroraView
+from ui.crt import CrtSpectrum
 from ui.spectrogram import SpectrogramView
 from ui.widgets import ElidedLabel, Panel, fit_response_y, frequency_text, label, ordered_filters, save_path
 from contracts import EqualizerSettings, FILTER_TYPES, GAIN_FILTERS, MusicSpectrumConfig, SpectrumConfig
@@ -97,7 +98,7 @@ class SpectrumPanel(Panel):
         self.processed = QCheckBox("Processed")
         self.processed.setChecked(True)
         self.freeze = QCheckBox("Freeze")
-        self.freeze.setToolTip("Hold the current spectrum while playback continues.")
+        self.freeze.setToolTip("Hold the current display while playback continues.")
         self.compensate = QCheckBox("Compensate Master")
         self.channel = QComboBox()
         self.channel.setAccessibleName("Spectrum channel")
@@ -180,6 +181,8 @@ class SpectrumPanel(Panel):
         self.spectrogram.cursor_changed.connect(self.frequency_cursor.setText)
         self.aurora = AuroraView()
         self.body.addWidget(self.aurora, 1)
+        self.crt = CrtSpectrum()
+        self.body.addWidget(self.crt, 1)
         self.delta_graph = plot("Processed − original", "dB", frequency=True, legend=False)
         self.delta_graph.setFixedHeight(132)
         self.delta_graph.setYRange(-24, 24, padding=0)
@@ -308,6 +311,7 @@ class SpectrumPanel(Panel):
         self._group_input = self._group_output = None
         self.spectrogram.reset_history()
         self.aurora.reset_audio()
+        self.crt.clear()
         self._redraw()
 
     def update_display(self, result):
@@ -355,12 +359,13 @@ class SpectrumPanel(Panel):
         music = self.is_music
         self.music_controls.setVisible(music)
         self.spectrogram_controls.setVisible(self.is_spectrogram)
-        analytical = not self.is_aurora
+        analytical = not (self.is_aurora or self.is_crt)
         self.display_heading.setText("SPECTRUM" if analytical else "VISUALIZER")
         self.frequency_tools.setVisible(analytical)
         self.graph.setVisible(analytical and not self.is_spectrogram)
         self.spectrogram.setVisible(self.is_spectrogram)
         self.aurora.setVisible(self.is_aurora)
+        self.crt.setVisible(self.is_crt)
         self.original.setVisible(analytical and not self.is_spectrogram)
         self.processed.setVisible(analytical and not self.is_spectrogram)
         self.compensate.setVisible(analytical)
@@ -391,15 +396,18 @@ class SpectrumPanel(Panel):
         for cursor in self.cursors:
             cursor.setPen(palette.muted)
 
-        aurora_index = self.mode.findText("Aurora")
-        if palette is theme.NORTHERN_LIGHTS and aurora_index < 0:
-            self._prior_mode = self.mode.currentText()
-            self.mode.addItem("Aurora")
-            self.mode.setCurrentText("Aurora")
-        elif palette is theme.CLASSIC and aurora_index >= 0:
-            if self.is_aurora:
-                self.mode.setCurrentText(self._prior_mode)
-            self.mode.removeItem(aurora_index)
+        themed_mode = {theme.NORTHERN_LIGHTS: "Aurora", theme.RETRO_CRT: "CRT Spectrum"}.get(palette)
+        with QSignalBlocker(self.mode):
+            for mode in ("Aurora", "CRT Spectrum"):
+                index = self.mode.findText(mode)
+                if mode != themed_mode and index >= 0:
+                    if self.mode.currentText() == mode:
+                        self.mode.setCurrentText(self._prior_mode)
+                    self.mode.removeItem(index)
+            if themed_mode and self.mode.findText(themed_mode) < 0:
+                self._prior_mode = self.mode.currentText()
+                self.mode.addItem(themed_mode)
+                self.mode.setCurrentText(themed_mode)
         self._mode_changed()
 
     def _freeze(self, enabled):
@@ -417,6 +425,10 @@ class SpectrumPanel(Panel):
     @property
     def is_aurora(self):
         return self.mode.currentText() == "Aurora"
+
+    @property
+    def is_crt(self):
+        return self.mode.currentText() == "CRT Spectrum"
 
     def _spectrogram_signal_changed(self, *_):
         self._update_availability()
@@ -437,6 +449,16 @@ class SpectrumPanel(Panel):
             self.delta_graph.hide()
             self.caption.set_full_text("Aurora responds to energy in the bass, mids, and treble.")
             self.detail.clear()
+            return
+        if self.is_crt:
+            self.delta_graph.hide()
+            self.caption.set_full_text("Log frequency · peak amplitude dBFS · channels averaged in power")
+            if display is not None:
+                self.crt.feed(display, self._processed_available)
+            self.detail.setText(self.crt.signal or ("Waiting for audio" if "spectrum" in self._capabilities
+                                                    else "Spectrum DSP pending"))
+            self.detail.setToolTip("")
+            self.detail.setStyleSheet("")
             return
         if self.is_spectrogram:
             self._redraw_spectrogram(display)

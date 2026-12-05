@@ -56,7 +56,11 @@ Choose **Bass**, **Mids**, or **Treble** under **Zoom**, scroll over the plot to
 
 Choose **Spectrogram** in the spectrum dropdown for a 12-second scrolling view. Time runs left to right, with the newest audio at **Now**. Frequency runs from low to high on a logarithmic axis, and color shows FFT-bin level in dBFS. Use **Signal** to switch between Original and Processed, **Channel** to inspect either channel, and **Freeze** to hold the view. Drag the color scale handles to adjust contrast, or hover over the image to read frequency and level. Seeking, stopping, or restarting a loop clears the history at the discontinuity.
 
-Choose **Theme → Northern Lights** for a night-sky palette across the app and an **Aurora** view. The curtains in Aurora respond to bass, midrange, and treble energy measured from the processed signal, or from the original signal during original-only playback. The spectrum dropdown keeps the measurement views available in either theme. **Theme → Classic** returns to the original palette. The app remembers the selected theme.
+Choose **Theme → Northern Lights** for a night-sky palette across the app and an **Aurora** view. The curtains in Aurora respond to bass, midrange, and treble energy measured from the processed signal, or from the original signal during original-only playback.
+
+Choose **Theme → Retro CRT** for a green-and-amber dashboard and **CRT Spectrum**, a live frequency trace with bowed geometry, scanlines, and a short phosphor trail. It displays the processed FFT when available and the original FFT during original-only playback. Use **Freeze** to hold the trace.
+
+The spectrum dropdown keeps the measurement views available in every theme. **Theme → Classic** returns to the original palette. The app remembers the selected theme.
 
 In **Music**, open **Loop / A–B**, seek to the desired in and out points, and click **Set loop start** and **Set loop end**. Enable **Loop**, press Play, then use **Listen to** to switch between **A · Original** and **B · Processed** while viewing both spectra. The selection applies as queued audio drains. For Music analysis to update, the passage must be at least as long as the chosen FFT window.
 

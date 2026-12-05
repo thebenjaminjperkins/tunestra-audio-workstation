@@ -34,7 +34,13 @@ NORTHERN_LIGHTS = Palette(
     ("#A7D8FA", "#77E8A9", "#C6A9FF", "#FF96CF", "#83ABFA", "#E3D3A0", "#59E3CE"),
     "qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #141A31, stop:.55 #191A32, stop:1 #122832)",
 )
-PALETTES = {"classic": CLASSIC, "northern_lights": NORTHERN_LIGHTS}
+RETRO_CRT = Palette(
+    "Retro CRT", "#141814", "#1E241E", "#2B3529", "#A9ED89", "#E9EADB", "#B0BDAD",
+    "#3D4B3D", "#B0BFA5", "#E8BE76", "#F1C27A", "#806541", "#403526", "#FF9C82", "#829181",
+    ("#E8BE76", "#A9ED89", "#BCC9F1", "#E0A7BB", "#95D7C7", "#F1DB9F", "#AED7B0"),
+    "qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #242B23, stop:1 #1B221B)",
+)
+PALETTES = {"classic": CLASSIC, "northern_lights": NORTHERN_LIGHTS, "retro_crt": RETRO_CRT}
 
 SPECTROGRAM_COLORS = (
     "#070D1F", "#122347", "#204795", "#543DB7",
