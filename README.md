@@ -66,7 +66,7 @@ Use **Pop out** in the visualizer header to move the current view to a separate 
 
 Choose **Spectrogram** in the spectrum dropdown for a 12-second scrolling view. Time runs left to right, with the newest audio at **Now**. Frequency runs from low to high on a logarithmic axis, and color shows FFT-bin level in dBFS. Use **Signal** to switch between Original and Processed, **Channel** to inspect either channel, and **Freeze** to hold the view. Drag the color scale handles to adjust contrast, or hover over the image to read frequency and level. Seeking, stopping, or restarting a loop clears the history at the discontinuity.
 
-Choose **Theme → Northern Lights** for a night-sky palette and the **Aurora** view. Bass sweeps the curtains, mids broaden the glow, and treble lights up the folds. Sudden rises in spectrum energy ripple through the sky. Aurora uses the processed signal when available and the original during original-only playback.
+Choose **Theme → Northern Lights** for a night-sky palette and the **Aurora** view. Bass sweeps the curtains, mids broaden the glow, and treble lights up the folds. Sustained sound builds the glow gradually, and sudden hits send smaller ripples through the sky. Aurora uses the processed signal when available and the original during original-only playback.
 
 Choose **Theme → Retro CRT** for an instrument-panel dashboard with raised keys, recessed readouts, and fader caps. The visualizer sits behind curved glass in the spectrum views and Spectrogram. Green highlights bloom like phosphor, and fine scanlines follow the display scale.
 

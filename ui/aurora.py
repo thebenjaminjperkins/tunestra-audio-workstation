@@ -12,8 +12,8 @@ class AuroraView(QWidget):
     WIDTH = 384
     HEIGHT = 168
     FRAME_MS = 16
-    ATTACK_SECONDS = 0.028
-    RELEASE_SECONDS = 0.22
+    ATTACK_SECONDS = 0.15
+    RELEASE_SECONDS = 0.38
     FOLD_BANDS = 18
 
     def __init__(self):
@@ -127,7 +127,7 @@ class AuroraView(QWidget):
         self._fold_energy += np.where(folds > self._fold_energy, attack, release) * (folds - self._fold_energy)
         self._pulse *= exp(-elapsed / .17)
         bass, mids, _ = self._energy
-        self._phase += elapsed * (.65 + 1.9 * bass + .9 * mids + 2.1 * self._pulse)
+        self._phase += elapsed * (.38 + .95 * bass + .45 * mids + .22 * self._pulse)
         self._compose()
         self.update()
 
@@ -140,27 +140,27 @@ class AuroraView(QWidget):
         local = np.interp(x[0], self._fold_centers, self._fold_energy).astype(np.float32)[None, :]
         for index, (base, sweep, width, center, bottom_color, top_color) in enumerate(self.layers):
             flow = self._phase * (1 + .16 * index) + index * 1.85
-            crest = (base - sweep * x + (.080 + .075 * bass + .055 * pulse) * np.sin(6.5 * x + flow)
+            crest = (base - sweep * x + (.080 + .055 * bass + .015 * pulse) * np.sin(6.5 * x + flow)
                      + (.046 + .028 * mids) * np.sin(14 * x - .65 * flow + index))
             offset = y - crest
-            height = .30 + .18 * mids + .10 * bass + .085 * local + .13 * pulse
+            height = .30 + .16 * mids + .085 * bass + .075 * local + .03 * pulse
             upper = np.maximum(-offset, 0) / height
             lower = np.maximum(offset, 0) / .125
             veil = np.square(np.maximum(0, 1 - lower)) * np.maximum(0, 1 - upper)
-            haze = np.square(np.maximum(0, 1 - np.abs(offset + .10) / (.34 + .12 * pulse)))
+            haze = np.square(np.maximum(0, 1 - np.abs(offset + .10) / (.34 + .03 * pulse)))
             tilt = .14 + .025 * index + .05 * np.sin(5.6 * x + .58 * flow)
             strands = x + tilt * offset + .12 * np.square(offset)
             wave = np.sin(strands * (88 + 17 * index) + 2.7 * np.sin(9 * x + flow) - 1.6 * flow)
             glints = np.sin(245 * strands + 2.8 * flow)
             folds = .57 + .27 * wave + (.07 + .14 * treble) * glints
             envelope = np.exp(-((x - (center + .09 * np.sin(.53 * flow))) / width) ** 4)
-            strength = (.12 + .50 * mids + .37 * bass + .16 * treble + .43 * pulse) * (1 - .10 * index)
+            strength = (.12 + .30 * mids + .24 * bass + .10 * treble + .055 * pulse) * (1 - .10 * index)
             density = strength * envelope * (.30 * haze + veil * (.20 + .77 * folds + .55 * local))
             tint = density * np.clip(upper * 1.5 + .12 * index, 0, 1)
             for channel, (low, high) in enumerate(zip(bottom_color, top_color)):
                 rgb[channel] += density * low + tint * (high - low)
             total += density
-        alpha = np.minimum(-np.expm1(-1.65 * total), 242 / 255)
+        alpha = np.minimum(-np.expm1(-1.45 * total), .86)
         # Store premultiplied pixels so Qt can blend the curtains directly over the sky.
         scale = alpha / np.maximum(total, 1e-6)
         for channel in range(3):

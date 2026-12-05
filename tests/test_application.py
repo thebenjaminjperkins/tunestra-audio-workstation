@@ -4,6 +4,7 @@ import json
 from tempfile import TemporaryDirectory
 from threading import get_ident
 from time import monotonic, sleep
+from types import SimpleNamespace
 import os
 import unittest
 from unittest.mock import patch
@@ -20,12 +21,13 @@ import soundfile as sf
 from audio.streams import BLOCK_FRAMES
 from audio.system_audio import LiveCapture
 from audio.transport import Transport
-from contracts import BandSettings, DSPProcessingError, EqualizerSettings
+from contracts import BandSettings, DSPProcessingError, EqualizerSettings, SpectrumConfig
 from dsp_adapter import Backend
 from tests.fakes import FakeDSP, FakeMicrophone, FakeOutput, FakeSystemAudio
 from ui.window import MainWindow
 from ui.presets import MUSIC_PRESETS, PresetStore
 from ui import theme
+from ui.aurora import AuroraView
 
 
 class ApplicationTest(unittest.TestCase):
@@ -629,7 +631,7 @@ class ApplicationTest(unittest.TestCase):
         self.play()
         for _ in range(4096 // BLOCK_FRAMES):
             self.pump(BLOCK_FRAMES)
-        self.wait(lambda: panel.aurora._energy[0] > 0.1)
+        self.wait(lambda: panel.aurora._energy[0] > 0.25)
         self.assertIsNone(panel.result.music)
         self.assertGreater(panel.aurora._target[0], panel.aurora._target[2])
         self.assertGreater(panel.aurora._fold_target.max(), 0.1)
@@ -647,6 +649,36 @@ class ApplicationTest(unittest.TestCase):
         self.assertEqual(panel.mode.currentText(), "Spectrogram")
         self.assertEqual(panel.mode.findText("Aurora"), -1)
         self.assertIs(detailed.palette_spec, theme.CLASSIC)
+
+    def test_aurora_single_hit_glows_less_than_sustained_audio(self):
+        from student_dsp import compute_spectrum
+
+        time = np.arange(4096) / 48_000
+        signal = sum(gain * np.sin(2 * np.pi * frequency * time) for frequency, gain in
+                     ((94, .38), (493, .16), (1047, .15), (4210, .10)))
+        config = SpectrumConfig()
+        beat = SimpleNamespace(music=None, original=compute_spectrum(signal[:, None], 48_000, config))
+        quiet = SimpleNamespace(music=None, original=compute_spectrum(np.zeros((4096, 1)), 48_000, config))
+
+        def peak_glow(sustained):
+            now = 1.0
+            with patch("ui.aurora.monotonic", side_effect=lambda: now):
+                view = AuroraView()
+                idle = view._pixels[..., 3].mean()
+                peak = 0
+                for frame in range(48):
+                    now += .016
+                    if frame % 3 == 0:
+                        view.feed(beat if sustained or frame == 0 else quiet, False)
+                    view._advance()
+                    peak = max(peak, view._pixels[..., 3].mean() - idle)
+            return peak
+
+        sustained = peak_glow(True)
+        hit = peak_glow(False)
+        self.assertGreater(sustained, 30)
+        self.assertGreater(hit, 0)
+        self.assertLess(hit, .5 * sustained)
 
     def test_retro_theme_curves_each_visualizer_and_routes_plot_input(self):
         import student_dsp
