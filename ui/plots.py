@@ -5,7 +5,7 @@ import numpy as np
 from PySide6.QtCore import Qt, Signal, QSignalBlocker
 from PySide6.QtWidgets import (
     QApplication, QBoxLayout, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame,
-    QGraphicsEllipseItem, QHBoxLayout, QHeaderView, QMessageBox, QPushButton, QSizePolicy, QTabWidget,
+    QGraphicsEllipseItem, QGraphicsView, QHBoxLayout, QHeaderView, QMessageBox, QPushButton, QSizePolicy, QTabWidget,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 import pyqtgraph as pg
@@ -403,6 +403,11 @@ class SpectrumPanel(Panel):
         self.crt_display.setEnabled(retro)
         horizontal, vertical = (10, 8) if retro else (0, 0)
         self.screen_frame.setContentsMargins(horizontal, vertical, horizontal, vertical)
+        # A warped cursor can paint outside the source plot's narrow dirty rectangles.
+        update = (QGraphicsView.ViewportUpdateMode.FullViewportUpdate if retro
+                  else QGraphicsView.ViewportUpdateMode.MinimalViewportUpdate)
+        for graph in (*self.frequency_plots, self.spectrogram):
+            graph.setViewportUpdateMode(update)
         for graph in self.frequency_plots:
             theme.apply_plot(graph, palette, background=theme.CRT_GLASS if retro else None)
         self.spectrogram.set_palette(palette)
