@@ -359,12 +359,14 @@ Benjamin verifies DSP correctness, neutral response, gains, block continuity, FF
 A backend may advertise `configurable_bands` with `eq`. When
 `EqualizerSettings.bands` is `None`, the base preset fields and snapshot shape
 apply. Otherwise the tuple contains zero to seven `BandSettings` and replaces
-the preset fields for processing. Bands retain tuple order and are named
+the preset fields for processing. Bands retain tuple order and use section keys
 `Band 1` through `Band 7`. A disabled band stays in the settings and analysis
 but has a unity response and no coefficients or roots. Enabled bands require
 a positive frequency below the source Nyquist limit.
 
-The extended band record adds `enabled`, `kind`, `order`, and `taps`.
+The extended band record adds `enabled`, `kind`, `order`, `taps`, and an optional
+`label` for display. The label travels with the band when its parameters change.
+It has no effect on DSP or section keys. Presets without labels use their section keys.
 Gain applies to shelf and bell filters (−12 to +12 dB). Q applies to bell,
 low-pass, high-pass, and notch filters (0.25–12). The Butterworth low-pass and
 high-pass filters use orders 1–8. The FIR low-pass and high-pass filters use

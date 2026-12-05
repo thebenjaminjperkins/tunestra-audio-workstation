@@ -34,6 +34,7 @@ class BandSettings:
     enabled: bool = True
     order: int = 4
     taps: int = 65
+    label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -48,9 +49,10 @@ class EqualizerSettings:
     def named_bands(self) -> tuple[tuple[str, BandSettings], ...]:
         if self.bands is None:
             kinds = ("low_shelf", "bell", "high_shelf")
-            return tuple((name, replace(getattr(self, name), kind=kind, enabled=True))
+            return tuple((name, replace(getattr(self, name), kind=kind, enabled=True, label=name.title()))
                          for name, kind in zip(BAND_NAMES, kinds))
-        return tuple((f"Band {number}", band) for number, band in enumerate(self.bands, 1))
+        bands = ((f"Band {number}", band) for number, band in enumerate(self.bands, 1))
+        return tuple((name, band if band.label is not None else replace(band, label=name)) for name, band in bands)
 
 
 @dataclass(frozen=True)
@@ -170,6 +172,8 @@ def validate_bands(bands: tuple[BandSettings, ...], sample_rate: int) -> None:
         if (not isinstance(band, BandSettings) or not isinstance(band.kind, str)
                 or band.kind not in FILTER_TYPES or type(band.enabled) is not bool):
             raise DSPValidationError(f"{prefix} has invalid filter settings.")
+        if band.label is not None and (not isinstance(band.label, str) or not band.label.strip()):
+            raise DSPValidationError(f"{prefix} has an invalid label.")
         if (not isinstance(band.frequency_hz, Real) or not 0 < band.frequency_hz
                 or (band.enabled and not band.frequency_hz < sample_rate / 2)
                 or not np.isfinite(band.frequency_hz)):

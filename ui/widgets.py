@@ -3,10 +3,11 @@ from math import log10
 
 from PySide6.QtCore import Qt, Signal, QSignalBlocker
 from PySide6.QtWidgets import (
-    QDoubleSpinBox, QFileDialog, QFrame, QLabel, QPushButton, QSizePolicy, QSlider, QVBoxLayout,
+    QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
+    QSlider, QVBoxLayout, QWidget,
 )
 
-from contracts import FILTER_TYPES, GAIN_FILTERS
+from contracts import FILTER_TYPES, GAIN_FILTERS, MAX_BANDS
 
 
 def label(text, kind=None):
@@ -24,8 +25,21 @@ def ordered_filters(settings):
     """Return display positions without changing the engine's band identities."""
     bands = settings.named_bands()
     order = sorted(range(len(bands)), key=lambda index: bands[index][1].frequency_hz)
-    return tuple((index, bands[index][0].title() if settings.bands is None else f"Band {position}",
-                  bands[index][1]) for position, index in enumerate(order, 1))
+    return tuple((index, bands[index][1].label, bands[index][1]) for index in order)
+
+
+def next_band_label(labels):
+    numbers = tuple(range(1, MAX_BANDS + 1))
+    start = len(labels)
+    return next(f"Band {number}" for number in numbers[start:] + numbers[:start] if f"Band {number}" not in labels)
+
+
+def set_band_color(widget, index):
+    value = str(index)
+    if widget.property("bandIndex") != value:
+        widget.setProperty("bandIndex", value)
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
 
 
 def fit_response_y(graph, traces, minimum_span):
@@ -142,21 +156,68 @@ class Gain(Panel):
 
 
 class FilterFader(Gain):
+    kind_changed = Signal(str)
+    frequency_changed = Signal(float)
+    SHORT_TYPES = {"butter_lowpass": "Butter. LP", "butter_highpass": "Butter. HP"}
+
     def __init__(self, name, band_index):
         self.adjusts_gain = True
         super().__init__(name, "", -12, 12, 0, band_index)
         self.body.setContentsMargins(5, 9, 5, 9)
-        self.body.setSpacing(4)
+        self.body.setSpacing(3)
         self.slider.setMinimumHeight(65)
         self.spin.setStyleSheet("QDoubleSpinBox { padding: 4px 3px; }")
+        self.specs = QWidget()
+        row = QHBoxLayout(self.specs)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        self.kind = QComboBox()
+        self.kind.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.kind.setMinimumWidth(91)
+        self.kind.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.kind.setStyleSheet("QComboBox { padding: 4px 4px; }")
+        for value, title in FILTER_TYPES.items():
+            self.kind.addItem(self.SHORT_TYPES.get(value, title), value)
+            self.kind.setItemData(self.kind.count() - 1, title, Qt.ItemDataRole.ToolTipRole)
+        self.kind.view().setMinimumWidth(self.kind.view().sizeHintForColumn(0) + 24)
+        self.kind.currentIndexChanged.connect(lambda _: self.kind_changed.emit(self.kind.currentData()))
+        self.frequency = QDoubleSpinBox()
+        self.frequency.setDecimals(2)
+        self.frequency.setSuffix(" Hz")
+        self.frequency.setRange(0.01, 23_999.99)
+        self.frequency.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
+        self.frequency.setKeyboardTracking(False)
+        self.frequency.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.frequency.setStyleSheet("QDoubleSpinBox { padding: 4px 4px; }")
+        self.frequency.valueChanged.connect(self.frequency_changed)
+        row.addWidget(self.kind, 1)
+        row.addWidget(self.frequency)
+        self.body.insertWidget(2, self.specs)
+        self.specs.hide()
         self.details = QPushButton("Details…")
         self.body.addWidget(self.details)
 
-    def set_band(self, name, band, rate):
+    def set_band(self, name, band, rate, *, configurable, editable, latency_locked):
         self.title.setText(name.upper())
         self.subtitle.set_full_text(f"{FILTER_TYPES[band.kind]} · {frequency_text(band.frequency_hz)}")
         self.details.setAccessibleName(f"{name} filter details")
         self.adjusts_gain = band.kind in GAIN_FILTERS
+        self.subtitle.setVisible(not configurable)
+        self.specs.setVisible(configurable)
+        self.kind.setEnabled(editable)
+        self.kind.setAccessibleName(f"{name} filter type")
+        self.kind.setToolTip(FILTER_TYPES[band.kind] + (" · Pause to change FIR latency." if latency_locked else ""))
+        self.frequency.setVisible(self.adjusts_gain)
+        self.frequency.setEnabled(editable)
+        self.frequency.setAccessibleName(f"{name} center frequency")
+        self.frequency.setToolTip("Center or shelf frequency in hertz.")
+        with QSignalBlocker(self.kind), QSignalBlocker(self.frequency):
+            for index, kind in enumerate(FILTER_TYPES):
+                changes_latency = kind.startswith("fir_") != band.kind.startswith("fir_")
+                self.kind.model().item(index).setEnabled(not (latency_locked and band.enabled and changes_latency))
+            self.kind.setCurrentIndex(self.kind.findData(band.kind))
+            self.frequency.setMaximum(max(band.frequency_hz, rate / 2 - 0.01))
+            self.frequency.setValue(band.frequency_hz)
         quantity = "gain" if self.adjusts_gain else "frequency"
         self.slider.setAccessibleName(f"{name} {quantity} slider")
         self.spin.setAccessibleName(f"{name} {quantity}")

@@ -36,9 +36,9 @@ Pause, Stop, switching sources, and closing DSP Equalizer also restore routes th
 
 ## Configure and inspect the EQ
 
-The equalizer starts with a 250 Hz low shelf, a 1 kHz bell, and a 4 kHz high shelf. Click **+ Band** to open **Add Filter**, choose the type and frequency, and click **Add filter**. You can design up to seven filters. The slider and readout on each card adjust gain for bells and shelves or frequency for the other types. Click **Details…** to edit a filter and inspect its magnitude, phase, group delay, poles, zeros, and coefficients.
+The equalizer starts with a 250 Hz low shelf (**Bass**), a 1 kHz bell (**Mid**), and a 4 kHz high shelf (**Treble**). Choose the filter type or enter its frequency directly on the band card. The main slider and readout adjust gain for bells and shelves or cutoff frequency for the other filters. Click **+ Band** to design and add a filter, up to seven total. Click **Details…** for Q, order, taps, and plots of the filter’s response, poles, and zeros.
 
-The slider cards, sidebar, and filter analysis list bands from lowest to highest frequency. A cutoff slider stays in place while you drag it. Its card moves into order when you release it, and an open details window follows the same filter. In **Filter Analysis**, **Reset zoom** restores the full frequency range for the response and phase or group-delay plots.
+The slider cards, sidebar, and filter analysis list bands from lowest to highest frequency. Each band keeps its name when its settings change or it moves in that order. A cutoff slider stays in place while you drag it, and an open details window follows the same filter. In **Filter Analysis**, **Reset zoom** restores the full frequency range for the response and phase or group-delay plots.
 
 Click **Filters** to expand the sidebar with a list of bands and a preview of their combined EQ response. Use **Pop out** to open the sidebar beside the full-system plots in **Filter Analysis**. Close the window or click **Dock** to return the sidebar to the main window.
 

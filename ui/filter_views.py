@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 from contracts import FILTER_TYPES, GAIN_FILTERS, MAX_BANDS
 from ui import theme
 from ui.plots import frequency_range, plot
-from ui.widgets import ElidedLabel, Panel, frequency_text, label
+from ui.widgets import ElidedLabel, Panel, frequency_text, label, set_band_color
 
 
 class FilterSidebar(Panel):
@@ -73,7 +73,8 @@ class FilterSidebar(Panel):
             visible = index < len(named_bands)
             row.setVisible(visible)
             if visible:
-                title, band = named_bands[index]
+                source, title, band = named_bands[index]
+                set_band_color(name, source)
                 name.setText(title.title())
                 kind = FILTER_TYPES[band.kind]
                 value = f"{band.gain_db:+g} dB" if band.kind in GAIN_FILTERS else kind

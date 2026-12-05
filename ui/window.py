@@ -11,13 +11,15 @@ from PySide6.QtWidgets import (
 )
 
 from audio.transport import Transport
-from contracts import BAND_NAMES, GAIN_FILTERS, MAX_BANDS
+from contracts import BAND_NAMES, GAIN_FILTERS, MAX_BANDS, Q_FILTERS
 from ui import theme
 from ui.filter_design import FilterDesigner, FilterSettings
 from ui.filter_views import FilterSidebar
 from ui.plots import FilterPanel, SpectrumPanel
 from ui.presets import BUILT_IN_PRESETS, PresetStore
-from ui.widgets import ElidedLabel, FilterFader, Gain, Panel, label, ordered_filters, save_path
+from ui.widgets import (
+    ElidedLabel, FilterFader, Gain, Panel, label, next_band_label, ordered_filters, save_path, set_band_color,
+)
 
 MAX_SLIDER = 1_000_000
 
@@ -346,7 +348,8 @@ class MainWindow(QMainWindow):
         strip.setWidgetResizable(True)
         strip.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         strip.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        strip.setFixedHeight(200)
+        strip.setFixedHeight(234)
+        self.fader_strip = strip
         channels = QWidget()
         strip.setWidget(channels)
         fader_row = QHBoxLayout(channels)
@@ -359,6 +362,8 @@ class MainWindow(QMainWindow):
             name = ("bass", "mid", "treble")[index] if index < 3 else f"band {index + 1}"
             control = FilterFader(name.title(), index)
             control.changed.connect(lambda i=index: self._fader_changed(i))
+            control.kind_changed.connect(lambda kind, i=index: self._fader_kind_changed(i, kind))
+            control.frequency_changed.connect(lambda hz, i=index: self._fader_frequency_changed(i, hz))
             control.slider.sliderReleased.connect(self._finish_fader_drag)
             control.details.clicked.connect(lambda _, i=index: self._open_displayed_band(i))
             self.faders.append(control)
@@ -710,6 +715,19 @@ class MainWindow(QMainWindow):
             field = "gain_db" if band.kind in GAIN_FILTERS else "frequency_hz"
             self._change_band(index, replace(band, **{field: self.faders[position].value()}))
 
+    def _fader_kind_changed(self, position, kind):
+        if position < len(self._filter_order):
+            index = self._filter_order[position]
+            band = self._bands[index]
+            updated = replace(band, kind=kind, gain_db=band.gain_db if kind in GAIN_FILTERS else 0,
+                              q=(band.q if band.q is not None else 1) if kind in Q_FILTERS else None)
+            self._change_band(index, updated, immediate=True)
+
+    def _fader_frequency_changed(self, position, frequency):
+        if position < len(self._filter_order):
+            index = self._filter_order[position]
+            self._change_band(index, replace(self._bands[index], frequency_hz=frequency))
+
     def _finish_fader_drag(self):
         state = self.transport.state
         if self.band_timer.isActive():
@@ -733,7 +751,8 @@ class MainWindow(QMainWindow):
 
     def _accept_new_band(self, band):
         if len(self._bands) < MAX_BANDS:
-            self._apply_bands(self._bands + (band,))
+            name = next_band_label({current.label for current in self._bands})
+            self._apply_bands(self._bands + (replace(band, label=name),))
 
     def _close_filter_designer(self, *_):
         self.filter_designer = None
@@ -970,7 +989,7 @@ class MainWindow(QMainWindow):
             self._filter_order = tuple(index for index, _, _ in ordered)
         focused_fader = next(
             ((source, control) for position, source in enumerate(previous_order)
-             for control in ("slider", "spin")
+             for control in ("slider", "spin", "frequency", "kind")
              if getattr(self.faders[position], control).hasFocus()), None
         ) if self._filter_order != previous_order else None
         self._displayed_bands = {index: (name, band) for index, name, band in ordered}
@@ -978,7 +997,7 @@ class MainWindow(QMainWindow):
         self.add_band.setVisible(configurable)
         self.add_band.setEnabled(configurable and adjustable and len(self._bands) < MAX_BANDS)
         self.sidebar_toggle.setEnabled("eq" in state.capabilities)
-        self.sidebar.set_bands(tuple(self._displayed_bands[index] for index in self._filter_order))
+        self.sidebar.set_bands(tuple((index, *self._displayed_bands[index]) for index in self._filter_order))
         self.eq_layout.setStretch(0, max(1, len(named)))
         for index, fader in enumerate(self.faders):
             visible = index < len(named)
@@ -988,12 +1007,17 @@ class MainWindow(QMainWindow):
             fader.slider.setEnabled(adjustable)
             fader.spin.setEnabled(adjustable)
             if visible:
-                fader.set_band(*self._displayed_bands[self._filter_order[index]], rate)
+                source = self._filter_order[index]
+                set_band_color(fader.title, source)
+                fader.set_band(*self._displayed_bands[source], rate, configurable=configurable,
+                               editable=configurable and adjustable,
+                               latency_locked=state.running and not state.settings.bypass)
         if focused_fader is not None:
             source, control = focused_fader
             if source in self._filter_order:
                 fader = self.faders[self._filter_order.index(source)]
                 getattr(fader, control).setFocus()
+                self.fader_strip.ensureWidgetVisible(fader, 8, 0)
         for index, (window, fields, _) in tuple(self.band_windows.items()):
             self._sync_band_window(index, window, fields, state)
 

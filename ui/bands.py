@@ -2,7 +2,7 @@
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QHBoxLayout, QHeaderView, QPushButton,
-    QSpinBox, QTableWidget, QVBoxLayout, QWidget,
+    QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 import pyqtgraph as pg
 
@@ -12,7 +12,7 @@ from contracts import (
 )
 from ui import theme
 from ui.filter_design import FilterDesigner
-from ui.widgets import fit_response_y, label, ordered_filters
+from ui.widgets import fit_response_y, label, next_band_label, ordered_filters
 
 
 class BandEditor(QWidget):
@@ -42,7 +42,7 @@ class BandEditor(QWidget):
         self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.table.currentCellChanged.connect(self._draw_preview)
         self.table.verticalHeader().setDefaultSectionSize(36)
-        self.table.verticalHeader().setToolTip("Select a band number to preview its applied response.")
+        self.table.verticalHeader().setToolTip("Select a band to preview its applied response.")
         self.table.verticalHeader().sectionClicked.connect(self.table.selectRow)
 
         self.add = QPushButton("Add band")
@@ -87,16 +87,17 @@ class BandEditor(QWidget):
         self.table.setRowCount(0)
         self.row_sources.clear()
         bands = ordered_filters(settings)
-        for source, _, band in bands:
-            self._append(band, source)
+        for source, name, band in bands:
+            self._append(band, source, name)
         if bands:
             self.table.selectRow(0)
         self.add.setEnabled(len(bands) < MAX_BANDS)
 
-    def _append(self, band, source):
+    def _append(self, band, source, name):
         row = self.table.rowCount()
         self.row_sources.append(source)
         self.table.insertRow(row)
+        self.table.setVerticalHeaderItem(row, QTableWidgetItem(name))
         enabled = QCheckBox()
         enabled.setAccessibleName("Enable band")
         enabled.setChecked(band.enabled)
@@ -166,7 +167,8 @@ class BandEditor(QWidget):
 
     def _add_designed_band(self, band):
         if self.table.rowCount() < MAX_BANDS:
-            self._append(band, max(self.row_sources, default=-1) + 1)
+            labels = {self.table.verticalHeaderItem(row).text() for row in range(self.table.rowCount())}
+            self._append(band, max(self.row_sources, default=-1) + 1, next_band_label(labels))
             self.table.selectRow(self.table.rowCount() - 1)
             self._edited()
         self.add.setEnabled(self.table.rowCount() < MAX_BANDS)
@@ -203,7 +205,7 @@ class BandEditor(QWidget):
             bands.append(BandSettings(
                 gain.value() if value in GAIN_FILTERS else 0, frequency.value(),
                 q.value() if value in Q_FILTERS else None, value, enabled.isChecked(),
-                size.order.value(), size.taps.value(),
+                size.order.value(), size.taps.value(), self.table.verticalHeaderItem(row).text(),
             ))
         bands = tuple(band for _, band in sorted(zip(self.row_sources, bands)))
         try:

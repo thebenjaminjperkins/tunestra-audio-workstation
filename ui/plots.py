@@ -809,8 +809,8 @@ class FilterPanel(Panel):
     def _refresh_filter_colors(self):
         settings = self.snapshot.target_settings if self.snapshot else EqualizerSettings()
         self._filters = tuple(
-            (index, name, band, color)
-            for (index, name, band), color in zip(ordered_filters(settings), self.palette_spec.bands)
+            (index, name, band, self.palette_spec.bands[index])
+            for index, name, band in ordered_filters(settings)
             if self.band_index is None or self.band_index == index
         )
         self._set_response_bands()

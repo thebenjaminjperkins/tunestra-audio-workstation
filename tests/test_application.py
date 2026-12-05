@@ -801,7 +801,7 @@ class ApplicationTest(unittest.TestCase):
         fader.details.click()
         detail_window, fields, detail = window.band_windows[6]
         self.wait(lambda: detail.analysis is not None and detail.table.rowCount() == 1)
-        self.assertEqual(detail_window.windowTitle(), f"Band {position + 1} Filter")
+        self.assertEqual(detail_window.windowTitle(), "Band 7 Filter")
         self.assertEqual(len(detail.response_lines[0]), 1)
         self.assertEqual(len(detail.poles.getData()[0]), 2)
         fields.kind.setCurrentIndex(fields.kind.findData("lowpass"))
@@ -812,7 +812,8 @@ class ApplicationTest(unittest.TestCase):
         fader = window.faders[new_position]
         self.assertFalse(fader.adjusts_gain)
         self.assertEqual(fader.spin.value(), 300)
-        self.assertEqual(detail_window.windowTitle(), f"Band {new_position + 1} Filter")
+        self.assertEqual(detail_window.windowTitle(), "Band 7 Filter")
+        self.assertFalse(fader.kind.model().item(fader.kind.findData("fir_lowpass")).isEnabled())
         fader.slider.setSliderDown(True)
         fader.slider.setValue(fader.slider.maximum() - 12)
         self.wait(lambda: fields.band.frequency_hz > 8000)
@@ -843,6 +844,37 @@ class ApplicationTest(unittest.TestCase):
         fields.remove.click()
         self.wait(lambda: window.add_band.isEnabled() and len(window._displayed_bands) == 6)
         self.assertNotIn(6, window.band_windows)
+
+    def test_quick_filter_edits_keep_the_three_startup_labels_through_reordering(self):
+        import student_dsp
+
+        transport = self.start(student_dsp, with_window=True)
+        self.load()
+        window = self.window
+        self.wait(lambda: window.faders[0].kind.isEnabled() and window.inspection.analysis is not None)
+        window.sidebar_toggle.click()
+        bass = window.faders[0]
+        self.assertEqual(bass.title.text(), "BASS")
+        bass.slider.setValue(8)
+        self.wait(lambda: transport.state.settings.bands is not None and window._bands[0].gain_db == 4)
+        self.assertEqual([fader.title.text() for fader in window.faders[:3]], ["BASS", "MID", "TREBLE"])
+        bass.details.click()
+        detail_window = window.band_windows[0][0]
+        bass.frequency.setValue(6200.5)
+        self.wait(lambda: window._filter_order == (1, 2, 0))
+        bass = window.faders[2]
+        self.assertEqual(bass.title.text(), "BASS")
+        self.assertEqual(bass.frequency.value(), 6200.5)
+        self.assertEqual(window.sidebar.rows[2][1].text(), "Bass")
+        self.assertEqual(detail_window.windowTitle(), "Bass Filter")
+        self.assertEqual(window.inspection.band_editor.table.verticalHeaderItem(2).text(), "Bass")
+
+        bass.kind.setCurrentIndex(bass.kind.findData("highpass"))
+        self.wait(lambda: not bass.adjusts_gain)
+        self.assertEqual(bass.spin.value(), 6200.5)
+        self.assertFalse(bass.frequency.isVisible())
+        self.assertEqual(transport.state.settings.bands[0].q, 1)
+        self.assertIn("Bass · High-pass", window.inspection.parameters.text())
 
     def test_looped_audition_wraps_and_keeps_both_spectra(self):
         fake = FakeDSP("eq", "spectrum", "music_spectrum")
