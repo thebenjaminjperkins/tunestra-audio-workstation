@@ -2,7 +2,7 @@
 from math import ceil, floor, log10
 
 import numpy as np
-from PySide6.QtCore import Qt, Signal, QSignalBlocker
+from PySide6.QtCore import QEvent, Qt, Signal, QSignalBlocker
 from PySide6.QtWidgets import (
     QApplication, QBoxLayout, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame,
     QGraphicsEllipseItem, QGraphicsView, QHBoxLayout, QHeaderView, QMessageBox, QPushButton, QSizePolicy, QTabWidget,
@@ -74,6 +74,56 @@ def frequency_range(widget, rate, *, fixed=False):
         widget.setMouseEnabled(x=False, y=False)
 
 
+class ResponsePreview(Panel):
+    """Show the combined transfer magnitude of the selected playback signal."""
+
+    def __init__(self):
+        super().__init__()
+        self.body.addWidget(label("EQ RESPONSE", "caption"))
+        self.graph = plot("Gain", "dB", frequency=True, legend=False)
+        self.graph.setAccessibleName("Combined equalizer magnitude response")
+        self.graph.getPlotItem().hideButtons()
+        self.baseline = pg.InfiniteLine(angle=0)
+        self.graph.addItem(self.baseline, ignoreBounds=True)
+        self.curve = self.graph.plot()
+        self.body.addWidget(self.graph, 1)
+        self.status = label("", "muted")
+        self.body.addWidget(self.status)
+        self.setFixedSize(180, 180)
+        self.set_palette(theme.CLASSIC)
+
+    def set_palette(self, palette):
+        theme.apply_plot(self.graph, palette)
+        self.curve.setPen(pg.mkPen(palette.accent, width=2))
+        self.baseline.setPen(pg.mkPen(palette.muted, style=Qt.PenStyle.DotLine))
+
+    def update_response(self, analysis, rate, *, original, bypass, available, has_source):
+        lower, upper = frequency_bounds(rate)
+        self.graph.setMouseEnabled(x=False, y=False)
+        self.graph.setXRange(lower, upper, padding=0)
+        ticks = frequency_ticks(lower, upper)
+        self.graph.getAxis("bottom").setTicks([[tick for tick in ticks
+                                                if tick[1] in ("20", "100", "1k", "10k")]
+                                               or ticks])
+        traces = []
+        if original:
+            gain = np.zeros(2)
+            self.curve.setData([10 ** lower, 10 ** upper], gain)
+            traces.append(gain)
+            status = "Original signal"
+        elif analysis is not None:
+            gain = analysis.effective_magnitude_db
+            self.curve.setData(analysis.frequencies_hz, gain)
+            traces.append(gain)
+            status = "Bypassed · master only" if bypass else "Includes master gain"
+        else:
+            self.curve.clear()
+            status = ("Response unavailable" if not available else
+                      "Select an audio source" if not has_source else "Waiting for response")
+        fit_response_y(self.graph, traces, 24)
+        self.status.setText(status)
+
+
 class SpectrumPanel(Panel):
     MIN_DB = -120
     MAX_DB = 12
@@ -112,8 +162,10 @@ class SpectrumPanel(Panel):
             trace_layout.addWidget(control)
         self.pop_out = QPushButton("Pop out")
         self.fullscreen = QPushButton("Fullscreen")
+        self.response_toggle = QPushButton("EQ Response", checkable=True)
+        self.response_toggle.setToolTip("Show the combined EQ response beside the visualizer.")
         self.set_window_controls(detached=False, fullscreen=False)
-        for control in (self.mode, self.trace_controls, self.freeze, self.pop_out, self.fullscreen):
+        for control in (self.mode, self.trace_controls, self.freeze, self.response_toggle, self.pop_out, self.fullscreen):
             bar.addWidget(control)
         self.header_bar = bar
         self.header = QVBoxLayout()
@@ -188,7 +240,16 @@ class SpectrumPanel(Panel):
         self.crt_display = CrtDisplay(self.screen)
         self.screen.setGraphicsEffect(self.crt_display)
         self.screen_frame.addWidget(self.screen)
-        self.body.addWidget(bezel, 1)
+        self.display_row = QWidget()
+        row = QHBoxLayout(self.display_row)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(bezel, 1)
+        self.response_preview = ResponsePreview()
+        row.addWidget(self.response_preview, alignment=Qt.AlignmentFlag.AlignVCenter)
+        self.response_preview.hide()
+        self.response_toggle.toggled.connect(self._show_response)
+        self.display_row.installEventFilter(self)
+        self.body.addWidget(self.display_row, 1)
         self.graph = plot("Amplitude", "dBFS", frequency=True)
         self.graph.setMinimumHeight(132)
         self.graph.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
@@ -264,6 +325,21 @@ class SpectrumPanel(Panel):
         self.music_config = MusicSpectrumConfig()
         self.format(48_000, 1)
         self._mode_changed()
+
+    def _show_response(self, visible):
+        if visible:
+            self._fit_response_preview(self.display_row.size())
+        self.response_preview.setVisible(visible)
+
+    def _fit_response_preview(self, size):
+        side = max(180, min(420, size.width() * 27 // 100, size.height()))
+        self.response_preview.setFixedSize(side, side)
+
+    def eventFilter(self, watched, event):
+        if (watched is self.display_row and event.type() == QEvent.Type.Resize
+                and self.response_toggle.isChecked()):
+            self._fit_response_preview(event.size())
+        return super().eventFilter(watched, event)
 
     def format(self, rate, channels):
         self.scope.set_channels(channels)
@@ -445,6 +521,7 @@ class SpectrumPanel(Panel):
     def set_palette(self, palette):
         previous = self.palette_spec
         self.palette_spec = palette
+        self.response_preview.set_palette(palette)
         retro = palette is theme.RETRO_CRT
         self.crt_display.setEnabled(retro)
         margins = (10, 8, 10, 8) if retro else (0, 0, 0, 0)

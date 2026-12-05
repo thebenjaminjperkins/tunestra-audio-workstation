@@ -1258,8 +1258,19 @@ class MainWindow(QMainWindow):
             self.previous = state
         worker = self.transport.analysis
         inspection = self._current_inspection(state)
-        if (inspection is not self.last_inspection or old is None
-                or state.snapshot is not old.snapshot or state.capabilities != old.capabilities):
+        inspection_changed = (inspection is not self.last_inspection or old is None
+                              or state.snapshot is not old.snapshot or state.capabilities != old.capabilities)
+        if (inspection_changed or state.info != old.info or state.processed != old.processed
+                or state.audition_original != old.audition_original):
+            self.spectrum.response_preview.update_response(
+                inspection.analysis if inspection else None,
+                state.info.sample_rate if state.info else 48_000,
+                original=state.audition_original or ("eq" in state.capabilities and not state.processed),
+                bypass=state.settings.bypass,
+                available="filter_analysis" in state.capabilities,
+                has_source=state.info is not None,
+            )
+        if inspection_changed:
             self.inspection.update_data(state.snapshot, inspection, state.capabilities)
             self.sidebar.set_analysis(inspection.analysis if inspection else None,
                                       state.info.sample_rate if state.info else 48_000)

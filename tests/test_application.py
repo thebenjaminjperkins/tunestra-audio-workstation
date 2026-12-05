@@ -856,6 +856,36 @@ class ApplicationTest(unittest.TestCase):
 
         self.assertTrue(capture(*args).toImage() == original.toImage(), "The live frame contains stale cursor pixels")
 
+    def test_eq_response_preview_follows_playback_signal_and_reclaims_visualizer_space(self):
+        self.start(with_window=True, discover_backend=True)
+        self.load()
+        spectrum = self.window.spectrum
+        preview = spectrum.response_preview
+        self.assertFalse(preview.isVisible())
+        self.wait(lambda: preview.status.text() == "Includes master gain")
+        full_width = spectrum.screen.width()
+        spectrum.response_toggle.click()
+        self.wait(lambda: preview.isVisible() and spectrum.screen.width() < full_width)
+        self.assertEqual(preview.width(), preview.height())
+        self.assertGreater(spectrum.screen.width(), preview.width() * 2)
+
+        self.window.gains["master"].spin.setValue(-6)
+        self.window.gains["mid"].spin.setValue(8)
+        self.wait(lambda: preview.curve.yData is not None and max(preview.curve.yData) > 1.9)
+        self.window.bypass.click()
+        self.wait(lambda: preview.status.text() == "Bypassed · master only")
+        np.testing.assert_allclose(preview.curve.yData, -6)
+
+        self.transport.send("audition", True)
+        self.wait(lambda: preview.status.text() == "Original signal")
+        np.testing.assert_allclose(preview.curve.yData, 0)
+        self.transport.send("audition", False)
+        self.wait(lambda: preview.status.text() == "Bypassed · master only")
+        np.testing.assert_allclose(preview.curve.yData, -6)
+
+        spectrum.response_toggle.click()
+        self.wait(lambda: not preview.isVisible() and spectrum.screen.width() == full_width)
+
     def test_visualizer_popout_fullscreen_and_dock_preserve_live_view(self):
         import student_dsp
 
