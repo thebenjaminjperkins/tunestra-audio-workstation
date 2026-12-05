@@ -10,7 +10,8 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QPoint, QPointF, QSettings, Qt
+from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QInputDialog
 import numpy as np
@@ -573,7 +574,7 @@ class ApplicationTest(unittest.TestCase):
         self.assertEqual(panel.mode.findText("Aurora"), -1)
         self.assertIs(detailed.palette_spec, theme.CLASSIC)
 
-    def test_retro_theme_shows_live_crt_trace_and_restores_measurement_view(self):
+    def test_retro_theme_warps_dashboard_and_routes_pointer_events(self):
         import student_dsp
 
         size = 4096
@@ -588,28 +589,45 @@ class ApplicationTest(unittest.TestCase):
         self.assertIs(window.palette_spec, theme.RETRO_CRT)
         self.assertIs(window.inspection.palette_spec, theme.RETRO_CRT)
         self.assertEqual(window.preset_store.settings.value("appearance/theme"), "retro_crt")
-        self.assertTrue(panel.crt.isVisible())
-        self.assertFalse(panel.graph.isVisible())
+        self.assertTrue(window.crt_display.isEnabled())
+        self.assertEqual(panel.mode.currentText(), "Music Bars")
+        self.assertTrue(panel.graph.isVisible())
+        self.assertFalse(window.grab().isNull())
         self.play()
-        for _ in range(size // BLOCK_FRAMES):
+        for _ in range(2 * size // BLOCK_FRAMES):
             self.pump(BLOCK_FRAMES)
-        self.wait(lambda: panel.crt._levels is not None)
-        peak = 10 ** panel.crt._log_grid[np.argmax(panel.crt._levels)]
-        self.assertAlmostEqual(peak, 1000, delta=25)
-        self.assertFalse(panel.crt.grab().isNull())
+        self.wait(lambda: panel.dry_bars.isVisible())
 
-        panel.freeze.setChecked(True)
-        stamp = panel.crt._stamp
-        for _ in range(size // BLOCK_FRAMES):
-            self.pump(BLOCK_FRAMES)
-        self.wait(lambda: panel.result.stamp != stamp)
-        self.assertEqual(panel.crt._stamp, stamp)
-        panel.freeze.setChecked(False)
-        self.assertEqual(panel.crt._stamp, panel.result.stamp)
+        dashboard = window.centralWidget()
+
+        def glass_position(widget, point):
+            source = QPointF(widget.mapTo(dashboard, point))
+            glass = QPointF(source)
+            for _ in range(6):
+                glass += source - window.crt_display.source_point(glass)
+            return dashboard.mapTo(window, glass.toPoint())
+
+        viewport = panel.graph.viewport()
+        pos = glass_position(viewport, viewport.rect().center())
+        graph_range = panel.graph.viewRange()[0]
+        wheel = QWheelEvent(pos, window.mapToGlobal(pos), QPoint(), QPoint(0, 120),
+                            Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                            Qt.ScrollPhase.NoScrollPhase, False)
+        QApplication.sendEvent(window.windowHandle(), wheel)
+        zoomed_range = panel.graph.viewRange()[0]
+        self.assertLess(zoomed_range[1] - zoomed_range[0], graph_range[1] - graph_range[0])
+
+        # Click an edge which only belongs to Filter Analysis after the lens transform.
+        button = window.open_analysis
+        pos = glass_position(button, QPoint(2, button.height() // 2))
+        self.assertIsNot(window.childAt(pos), button)
+        QTest.mouseClick(window.windowHandle(), Qt.MouseButton.LeftButton, pos=pos)
+        self.assertTrue(window.analysis_window.isVisible())
+        window.analysis_window.close()
 
         window.palette_actions["northern_lights"].trigger()
         self.assertTrue(panel.aurora.isVisible())
-        self.assertEqual(panel.mode.findText("CRT Spectrum"), -1)
+        self.assertFalse(window.crt_display.isEnabled())
         window.palette_actions["classic"].trigger()
         self.assertEqual(panel.mode.currentText(), "Music Bars")
 

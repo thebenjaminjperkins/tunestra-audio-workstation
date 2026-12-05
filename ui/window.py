@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 from audio.transport import Transport
 from contracts import BAND_NAMES, GAIN_FILTERS, MAX_BANDS
 from ui import theme
+from ui.crt import CrtDisplay
 from ui.filter_design import FilterDesigner, FilterSettings
 from ui.filter_views import FilterSidebar
 from ui.plots import FilterPanel, SpectrumPanel
@@ -58,6 +59,9 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(15, 13, 15, 11)
         layout.setSpacing(8)
         self.setCentralWidget(page)
+        page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.crt_display = CrtDisplay(page)
+        page.setGraphicsEffect(self.crt_display)
         layout.addWidget(self._source_row())
         self.live_controls = self._live_route_row()
         layout.addWidget(self.live_controls)
@@ -162,6 +166,7 @@ class MainWindow(QMainWindow):
         for name, action in self.palette_actions.items():
             action.setChecked(name == key)
         self.setStyleSheet(theme.stylesheet(self.palette_spec))
+        self.crt_display.setEnabled(self.palette_spec is theme.RETRO_CRT)
         self.spectrum.set_palette(self.palette_spec)
         self.sidebar.set_palette(self.palette_spec)
         self.inspection.set_palette(self.palette_spec)
@@ -560,6 +565,10 @@ class MainWindow(QMainWindow):
         super().resizeEvent(event)
         if hasattr(self, "analysis_window"):
             self._fit_spectrum_controls()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.windowHandle().installEventFilter(self.crt_display)
 
     def _open_band(self, index):
         if index not in self._displayed_bands:

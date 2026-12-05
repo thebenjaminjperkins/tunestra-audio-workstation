@@ -58,7 +58,7 @@ Choose **Spectrogram** in the spectrum dropdown for a 12-second scrolling view. 
 
 Choose **Theme → Northern Lights** for a night-sky palette across the app and an **Aurora** view. The curtains in Aurora respond to bass, midrange, and treble energy measured from the processed signal, or from the original signal during original-only playback.
 
-Choose **Theme → Retro CRT** for a green-and-amber dashboard and **CRT Spectrum**, a live frequency trace with bowed geometry, scanlines, and a short phosphor trail. It displays the processed FFT when available and the original FFT during original-only playback. Use **Freeze** to hold the trace.
+Choose **Theme → Retro CRT** for a green-and-amber dashboard with curved glass and scanlines across the main window. The effect follows whichever spectrum view is selected and applies to the transport, EQ controls, and status bar as well.
 
 The spectrum dropdown keeps the measurement views available in every theme. **Theme → Classic** returns to the original palette. The app remembers the selected theme.
 
