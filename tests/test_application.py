@@ -1269,6 +1269,29 @@ class ApplicationTest(unittest.TestCase):
         transport.thread.join(3)
         self.assertTrue(self.outputs[-1].closed)
 
+    def test_70000_hz_file_handles_a_large_callback_and_recovers_with_more_buffering(self):
+        samples = np.linspace(-0.5, 0.5, 24 * BLOCK_FRAMES)
+        sf.write(self.path, samples, 70_000, subtype="DOUBLE")
+        transport = self.start()
+        self.load()
+        self.play()
+        first = self.outputs[-1]
+        self.assertEqual(first.info.sample_rate, 70_000)
+        initial_frames = 5 * BLOCK_FRAMES
+        initial = self.pump(initial_frames)
+        np.testing.assert_allclose(initial[:, 0], samples[:initial_frames], atol=1e-7)
+
+        self.assertFalse(first.pump(BLOCK_FRAMES, underflow=True).any())
+        self.wait(lambda: len(self.outputs) == 2 and self.outputs[-1].active)
+        recovered = self.outputs[-1]
+        self.assertTrue(recovered.pipe.recovery)
+        self.assertGreater(recovered.pipe.queue_blocks, first.pipe.queue_blocks)
+        self.assertEqual(recovered.info.sample_rate, 70_000)
+        self.assertEqual(transport.state.position, initial_frames)
+        retry_frames = 8 * BLOCK_FRAMES
+        resumed = self.pump(retry_frames)
+        np.testing.assert_allclose(resumed[:, 0], samples[initial_frames:initial_frames + retry_frames], atol=1e-7)
+
     def test_export_measures_complete_render_and_rerenders_after_clipping(self):
         fake = FakeDSP("eq", "levels")
         fake.clipping = True

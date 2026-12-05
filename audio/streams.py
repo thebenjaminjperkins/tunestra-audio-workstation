@@ -1,12 +1,20 @@
 """Bounded single-producer/single-consumer queues for PortAudio playback."""
 from collections import deque
 from dataclasses import dataclass
+from math import ceil
 from time import monotonic
 
 import numpy as np
 
 BLOCK_FRAMES = 1024
 QUEUE_BLOCKS = 4
+MAX_FILE_QUEUE_BLOCKS = 64
+
+
+def file_queue_blocks(sample_rate, underruns):
+    # Keep at least as much time buffered as four blocks at 48 kHz.
+    baseline = max(QUEUE_BLOCKS, ceil(QUEUE_BLOCKS * sample_rate / 48_000))
+    return min(MAX_FILE_QUEUE_BLOCKS, baseline * (1 + underruns))
 
 
 @dataclass(frozen=True)
@@ -47,21 +55,26 @@ class Consumed:
 class PlaybackPipe:
     """Worker publishes blocks. Only the callback owns the current block and offset."""
 
-    def __init__(self, position):
+    def __init__(self, position, *, queue_blocks=QUEUE_BLOCKS, recovery=False):
+        self.queue_blocks = queue_blocks
+        self.recovery = recovery
         self.queue = deque()
-        self.consumed = deque(maxlen=32)
+        self.consumed = deque(maxlen=max(32, 3 * queue_blocks))
         self.current = None
         self.offset = 0
         self.submitted = position
         self.audible = position
         self.input_done = False
         self.underrun = False
+        self.underrun_reason = ""
 
     def fill(self, outdata, frames, delay, underflow):
         """Copy audio and publish notices. Return true once EOF is submitted."""
         outdata.fill(0)
         if underflow and not (self.input_done and not self.queue and self.current is None):
-            self.underrun = True
+            if not self.underrun:
+                self.underrun_reason = "output driver reported an underrun"
+                self.underrun = True
         if self.underrun:
             return False
         written = 0
@@ -72,6 +85,7 @@ class PlaybackPipe:
                 except IndexError:
                     if self.input_done:
                         return True
+                    self.underrun_reason = "playback queue ran dry"
                     self.underrun = True
                     return False
                 self.offset = 0
@@ -121,9 +135,11 @@ def open_output(info, device, pipe):
                 raise sd.CallbackStop
 
         # PortAudio accepts float32 for device I/O; source and DSP stay float64.
+        # Let the host choose its native callback period for seekable playback.
+        # Live monitoring keeps its fixed period and usual device latency.
         return sd.OutputStream(device=device, channels=info.channels, dtype="float32",
-                               samplerate=info.sample_rate, blocksize=BLOCK_FRAMES,
-                               callback=callback)
+                               samplerate=info.sample_rate, blocksize=BLOCK_FRAMES if info.live else 0,
+                               latency="high" if pipe.recovery else None, callback=callback)
     except (ValueError, sd.PortAudioError) as exc:
         raise RuntimeError(
             f"Output cannot open at {info.sample_rate:,} Hz, {info.channels} channel(s). "

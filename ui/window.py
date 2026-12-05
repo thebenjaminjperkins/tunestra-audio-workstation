@@ -376,7 +376,8 @@ class MainWindow(QMainWindow):
                 for index, name in state.input_devices:
                     self.microphone_input.addItem(name, index)
                 self.microphone_input.setCurrentIndex(self.microphone_input.findData(state.input_device))
-        if old is None or not old.microphone or state.monitor != old.monitor or state.error:
+        if (old is None or not old.microphone or state.input_device != old.input_device
+                or state.monitor != old.monitor or state.error):
             with QSignalBlocker(self.microphone_monitor):
                 self.microphone_monitor.setChecked(state.monitor)
 

@@ -13,7 +13,7 @@ from audio.export import ExportJob, ExportRequest
 from audio.microphone import MicrophoneSource, list_inputs
 from audio.sources import FileSource, SourceInfo, TestSignalSource
 from audio.streams import (
-    BLOCK_FRAMES, QUEUE_BLOCKS, AudioBlock, Consumed, PlaybackPipe, Stamp, list_devices, open_output,
+    BLOCK_FRAMES, AudioBlock, Consumed, PlaybackPipe, Stamp, file_queue_blocks, list_devices, open_output,
 )
 from audio.system_audio import IO_TIMEOUT, PipeWireSystemAudio
 from contracts import (
@@ -414,7 +414,12 @@ class Transport:
 
     def _start(self):
         if self.pipe is None:
-            self.pipe = PlaybackPipe(self.state.position)
+            if self.state.live:
+                self.pipe = PlaybackPipe(self.state.position)
+            else:
+                self.pipe = PlaybackPipe(self.state.position,
+                                         queue_blocks=file_queue_blocks(self.state.info.sample_rate, self.underruns),
+                                         recovery=self.underruns > 0)
         if self.state.live:
             self.source.start()
             self._live_deadline = monotonic() + IO_TIMEOUT
@@ -428,7 +433,7 @@ class Transport:
 
     def _buffer_live(self):
         self._produce()
-        if len(self.pipe.queue) >= QUEUE_BLOCKS:
+        if len(self.pipe.queue) >= self.pipe.queue_blocks:
             if self.state.microphone:
                 try:
                     self.stream = self.stream_factory(self.state.info, self.state.device, self.pipe)
@@ -599,8 +604,8 @@ class Transport:
         info = self.state.info
         loop = self.state.loop
         limit = loop[1] if loop else info.frames
-        for _ in range(QUEUE_BLOCKS):
-            if len(self.pipe.queue) >= QUEUE_BLOCKS:
+        for _ in range(self.pipe.queue_blocks):
+            if len(self.pipe.queue) >= self.pipe.queue_blocks:
                 break
             if loop and self.decoded >= limit:
                 self.decoded = loop[0]
@@ -691,6 +696,7 @@ class Transport:
             self._produce()
         elif self.pipe.underrun:
             self.underruns += 1
+            reason = self.pipe.underrun_reason
             # Finish audio already submitted, then restart at the next source frame.
             self.stream.stop()
             self._drain(drained=True)
@@ -699,8 +705,9 @@ class Transport:
                 frame = self.state.loop[0]
             self._reposition(frame, mode="Paused", message="Output underrun · stream reset.")
             if self.underruns >= 3:
-                self._publish(message="Repeated output underruns. Press Play to retry or change device.",
-                              error=True)
+                rate = self.state.info.sample_rate
+                self._publish(message=f"Repeated output underruns at {rate:,} Hz ({reason}). "
+                                      "Press Play to retry or choose another output.", error=True)
             elif self.state.position < self.state.info.frames:
                 self._start()
             else:
