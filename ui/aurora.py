@@ -1,5 +1,5 @@
 """An audio-reactive aurora landscape driven by the measured spectrum."""
-from math import expm1
+from math import exp, expm1
 from time import monotonic
 
 import numpy as np
@@ -11,9 +11,10 @@ from PySide6.QtWidgets import QSizePolicy, QWidget
 class AuroraView(QWidget):
     WIDTH = 384
     HEIGHT = 168
-    FRAME_MS = 20
-    ATTACK_SECONDS = 0.045
-    RELEASE_SECONDS = 0.18
+    FRAME_MS = 16
+    ATTACK_SECONDS = 0.028
+    RELEASE_SECONDS = 0.22
+    FOLD_BANDS = 18
 
     def __init__(self):
         super().__init__()
@@ -24,15 +25,20 @@ class AuroraView(QWidget):
         self.x = np.linspace(0, 1, self.WIDTH, dtype=np.float32)[None, :]
         self.y = np.linspace(0, 1, self.HEIGHT, dtype=np.float32)[:, None]
         self.layers = (
-            # Sweep, height at the horizon, rise, width, horizontal position, and colors.
-            (2.0, .81, .64, .50, .56, (13, 247, 155), (68, 115, 245)),
-            (3.1, .92, .57, .35, .76, (61, 218, 242), (142, 76, 247)),
-            (1.4, .78, .38, .39, .19, (123, 92, 244), (94, 115, 245)),
+            # Height at the horizon, sweep, width, horizontal center, and colors at bottom and top.
+            (.66, .23, .51, .45, (45, 236, 139), (94, 114, 224)),
+            (.78, .34, .39, .76, (81, 250, 202), (66, 147, 236)),
+            (.60, .19, .35, .22, (114, 148, 247), (184, 104, 232)),
         )
         self._stars = np.random.default_rng(6067).random((270, 4))
         self._phase = 0.0
         self._target = np.zeros(3, dtype=np.float32)
         self._energy = np.zeros_like(self._target)
+        self._fold_edges = np.geomspace(20, 20_001, self.FOLD_BANDS + 1)
+        self._fold_centers = (np.arange(self.FOLD_BANDS) + .5) / self.FOLD_BANDS
+        self._fold_target = np.zeros(self.FOLD_BANDS, dtype=np.float32)
+        self._fold_energy = np.zeros_like(self._fold_target)
+        self._pulse = 0.0
         self._last_input = 0.0
         self._last_frame = monotonic()
         self._frozen = False
@@ -62,7 +68,7 @@ class AuroraView(QWidget):
             levels = music_levels
         else:
             return
-        # Collapse both channels in linear power. The three regions drive separate visual features.
+        # Average stereo in linear power. Broad bands drive motion and smaller bands light up local folds.
         powers = np.mean(10 ** (np.clip(levels, -120, 24) / 10), axis=1)
         if spectrum is not None and spectrum.window == "hann":
             powers /= 1.5  # Periodic Hann equivalent noise bandwidth in FFT bins.
@@ -70,13 +76,21 @@ class AuroraView(QWidget):
         for index, (low, high) in enumerate(((20, 250), (250, 2500), (2500, 20_001))):
             power = float(powers[(frequency >= low) & (frequency < high)].sum())
             db = 10 * np.log10(max(1e-12, power))
-            self._target[index] = np.clip((db + 68) / 62, 0, 1)
+            self._target[index] = np.clip((db + 62) / 53, 0, 1)
+        folded, _ = np.histogram(frequency, bins=self._fold_edges, weights=powers)
+        next_folds = np.clip((10 * np.log10(np.maximum(1e-12, folded)) + 65) / 55, 0, 1)
+        rise = np.maximum(0, next_folds - self._fold_target)
+        self._pulse = max(self._pulse, min(1, 1.55 * float(rise.max()) + 2.4 * float(rise.mean())))
+        self._fold_target[:] = next_folds
         self._last_input = monotonic()
 
     def reset_audio(self):
-        needs_redraw = self._energy.any()
+        needs_redraw = self._energy.any() or self._fold_energy.any() or self._pulse
         self._target.fill(0)
         self._energy.fill(0)
+        self._fold_target.fill(0)
+        self._fold_energy.fill(0)
+        self._pulse = 0.0
         self._last_input = 0.0
         if needs_redraw:
             self._compose()
@@ -104,11 +118,16 @@ class AuroraView(QWidget):
         now = monotonic()
         elapsed = min(now - self._last_frame, 0.10)
         self._last_frame = now
-        target = self._target if now - self._last_input < 0.20 else 0
+        active = now - self._last_input < 0.17
+        target = self._target if active else 0
+        folds = self._fold_target if active else 0
         attack = -expm1(-elapsed / self.ATTACK_SECONDS)
         release = -expm1(-elapsed / self.RELEASE_SECONDS)
         self._energy += np.where(target > self._energy, attack, release) * (target - self._energy)
-        self._phase += elapsed * (0.45 + 0.80 * self._energy[0])
+        self._fold_energy += np.where(folds > self._fold_energy, attack, release) * (folds - self._fold_energy)
+        self._pulse *= exp(-elapsed / .17)
+        bass, mids, _ = self._energy
+        self._phase += elapsed * (.65 + 1.9 * bass + .9 * mids + 2.1 * self._pulse)
         self._compose()
         self.update()
 
@@ -117,25 +136,29 @@ class AuroraView(QWidget):
         total = np.zeros((self.HEIGHT, self.WIDTH), dtype=np.float32)
         rgb = np.zeros((3, self.HEIGHT, self.WIDTH), dtype=np.float32)
         x, y = self.x, self.y
-        for index, (curve, base, rise, width, center, edge, sky) in enumerate(self.layers):
-            flow = self._phase * (1 + 0.17 * index) + index * 1.65
-            crest = (base - rise * x ** curve + (.039 + .042 * bass) * np.sin(9 * x + flow)
-                     + .021 * np.sin(20 * x - 1.2 * flow))
+        pulse = self._pulse
+        local = np.interp(x[0], self._fold_centers, self._fold_energy).astype(np.float32)[None, :]
+        for index, (base, sweep, width, center, bottom_color, top_color) in enumerate(self.layers):
+            flow = self._phase * (1 + .16 * index) + index * 1.85
+            crest = (base - sweep * x + (.080 + .075 * bass + .055 * pulse) * np.sin(6.5 * x + flow)
+                     + (.046 + .028 * mids) * np.sin(14 * x - .65 * flow + index))
             offset = y - crest
-            spread = .10 + .105 * mids
-            veil = np.exp(-np.maximum(offset, 0) / .022 - np.maximum(-offset, 0) / spread)
-            fringe = np.exp(-np.square(offset / .022))
-            haze = np.exp(-np.square(offset / (.12 + .025 * bass)))
-            strand_x = x + (0.14 + .03 * index) * offset
-            wave = np.sin(strand_x * (97 + 14 * index) + 3 * np.sin(10 * x + flow) - flow)
-            detail = np.sin(strand_x * 229 + flow * 1.8)
-            folds = (.53 + .32 * wave + (.07 + .12 * treble) * detail)
-            envelope = np.exp(-((x - (center + .04 * np.sin(flow))) / width) ** 4)
-            strength = (.17 + .50 * mids + .33 * bass) * (1 - .12 * index)
-            density = strength * envelope * (.19 * haze + veil * (.18 + .68 * folds) + .37 * fringe)
-            tint = density * np.clip(-offset * 4.8 + .17 * index, 0, 1)
-            for channel, (edge_color, sky_color) in enumerate(zip(edge, sky)):
-                rgb[channel] += density * edge_color + tint * (sky_color - edge_color)
+            height = .30 + .18 * mids + .10 * bass + .085 * local + .13 * pulse
+            upper = np.maximum(-offset, 0) / height
+            lower = np.maximum(offset, 0) / .125
+            veil = np.square(np.maximum(0, 1 - lower)) * np.maximum(0, 1 - upper)
+            haze = np.square(np.maximum(0, 1 - np.abs(offset + .10) / (.34 + .12 * pulse)))
+            tilt = .14 + .025 * index + .05 * np.sin(5.6 * x + .58 * flow)
+            strands = x + tilt * offset + .12 * np.square(offset)
+            wave = np.sin(strands * (88 + 17 * index) + 2.7 * np.sin(9 * x + flow) - 1.6 * flow)
+            glints = np.sin(245 * strands + 2.8 * flow)
+            folds = .57 + .27 * wave + (.07 + .14 * treble) * glints
+            envelope = np.exp(-((x - (center + .09 * np.sin(.53 * flow))) / width) ** 4)
+            strength = (.12 + .50 * mids + .37 * bass + .16 * treble + .43 * pulse) * (1 - .10 * index)
+            density = strength * envelope * (.30 * haze + veil * (.20 + .77 * folds + .55 * local))
+            tint = density * np.clip(upper * 1.5 + .12 * index, 0, 1)
+            for channel, (low, high) in enumerate(zip(bottom_color, top_color)):
+                rgb[channel] += density * low + tint * (high - low)
             total += density
         alpha = np.minimum(-np.expm1(-1.65 * total), 242 / 255)
         # Store premultiplied pixels so Qt can blend the curtains directly over the sky.

@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 import pyqtgraph as pg
-from PySide6.QtGui import QColor, QPen
+from PySide6.QtGui import QColor
 
 from ui import theme
 from ui.bands import BandEditor
@@ -414,15 +414,9 @@ class SpectrumPanel(Panel):
         self.graph.setLabel("left", "Band power (dB)" if music else "Amplitude (dBFS)")
         self.dry.setPen(pg.mkPen(self.palette_spec.original, width=1 if music else 2,
                                 style=Qt.PenStyle.SolidLine if music else Qt.PenStyle.DashLine))
-        if self.palette_spec is theme.PRISM:
-            pen = QPen(theme.prism_brush(), 2)
-            pen.setCosmetic(True)
-            fill = theme.prism_brush(alpha=45)
-        else:
-            pen = pg.mkPen(self.palette_spec.accent, width=2)
-            fill = QColor(self.palette_spec.accent)
-            fill.setAlpha(35)
-        self.wet.setPen(pen)
+        self.wet.setPen(pg.mkPen(self.palette_spec.accent, width=2))
+        fill = QColor(self.palette_spec.accent)
+        fill.setAlpha(24 if self.palette_spec is theme.SKETCHED else 35)
         self.wet.setFillBrush(pg.mkBrush(fill))
         self.wet.setFillLevel(self.MIN_DB if music else None)
         self._update_availability()
@@ -433,7 +427,7 @@ class SpectrumPanel(Panel):
         self.palette_spec = palette
         retro = palette is theme.RETRO_CRT
         self.crt_display.setEnabled(retro)
-        margins = (10, 8, 10, 8) if retro else (1, 1, 1, 4) if palette is theme.PRISM else (0, 0, 0, 0)
+        margins = (10, 8, 10, 8) if retro else (0, 0, 0, 0)
         self.screen_frame.setContentsMargins(*margins)
         # A warped cursor can paint outside the source plot's narrow dirty rectangles.
         update = (QGraphicsView.ViewportUpdateMode.FullViewportUpdate if retro
@@ -444,7 +438,7 @@ class SpectrumPanel(Panel):
             theme.apply_plot(graph, palette, background=theme.CRT_GLASS if retro else None)
         self.spectrogram.set_palette(palette)
         self.dry_bars.setOpts(brush=palette.original)
-        self.wet_bars.setOpts(brush=theme.prism_brush() if palette is theme.PRISM else palette.accent)
+        self.wet_bars.setOpts(brush=palette.accent)
         self.delta.setPen(pg.mkPen(palette.heading, width=2))
         self.delta_zero.setPen(palette.muted)
         for cursor in self.cursors:
@@ -452,10 +446,10 @@ class SpectrumPanel(Panel):
 
         aurora_index = self.mode.findText("Aurora")
         with QSignalBlocker(self.mode):
-            if palette in (theme.NORTHERN_LIGHTS, theme.RETRO_CRT):
+            if palette is theme.NORTHERN_LIGHTS:
                 if aurora_index < 0:
                     self.mode.addItem("Aurora")
-                if palette is theme.NORTHERN_LIGHTS and previous is not palette:
+                if previous is not palette:
                     self.mode.setCurrentText("Aurora")
             elif aurora_index >= 0:
                 if self.is_aurora:
@@ -496,7 +490,7 @@ class SpectrumPanel(Panel):
         display = self.shown
         if self.is_aurora:
             self.delta_graph.hide()
-            self.caption.set_full_text("Aurora responds to energy in the bass, mids, and treble.")
+            self.caption.set_full_text("Bass moves the curtains · Mids lift the glow · Treble lights the folds")
             self.detail.clear()
             return
         if self.is_spectrogram:
@@ -554,7 +548,7 @@ class SpectrumPanel(Panel):
 
         channel = max(0, self.channel.currentIndex())
         show_delta = music_mode and self.difference.isEnabled() and self.difference.isChecked()
-        antialias = self.palette_spec in (theme.RETRO_CRT, theme.PRISM, theme.SKETCHED)
+        antialias = self.palette_spec in (theme.RETRO_CRT, theme.SKETCHED)
         self.delta_graph.setVisible(show_delta)
         if show_delta and dry is not None and wet is not None and not transition:
             original_db, output_db = dry[1][:, channel], wet[1][:, channel]

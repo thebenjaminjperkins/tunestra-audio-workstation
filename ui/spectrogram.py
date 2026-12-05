@@ -51,7 +51,7 @@ class SpectrogramView(pg.PlotWidget):
         self._color_map = pg.ColorMap(stops, theme.SPECTROGRAM_COLORS)
         self._theme_maps = {
             palette: pg.ColorMap(stops, colors) for palette, colors in (
-                (theme.RETRO_CRT, theme.CRT_SPECTROGRAM_COLORS), (theme.PRISM, theme.PRISM_SPECTROGRAM_COLORS),
+                (theme.RETRO_CRT, theme.CRT_SPECTROGRAM_COLORS),
                 (theme.SKETCHED, theme.SKETCHED_SPECTROGRAM_COLORS),
             )
         }
@@ -70,7 +70,7 @@ class SpectrogramView(pg.PlotWidget):
 
     def set_palette(self, palette):
         self.colorbar.setColorMap(self._theme_maps.get(palette, self._color_map))
-        background = {theme.RETRO_CRT: theme.CRT_GLASS, theme.PRISM: theme.PRISM.panel,
+        background = {theme.RETRO_CRT: theme.CRT_GLASS,
                       theme.SKETCHED: None}.get(palette, theme.SPECTROGRAM_COLORS[0])
         theme.apply_plot(self, palette, background=background)
         theme.apply_axis(self.colorbar.getAxis("right"), palette)

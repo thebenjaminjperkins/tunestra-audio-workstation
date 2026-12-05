@@ -66,11 +66,11 @@ Use **Pop out** in the visualizer header to move the current view to a separate 
 
 Choose **Spectrogram** in the spectrum dropdown for a 12-second scrolling view. Time runs left to right, with the newest audio at **Now**. Frequency runs from low to high on a logarithmic axis, and color shows FFT-bin level in dBFS. Use **Signal** to switch between Original and Processed, **Channel** to inspect either channel, and **Freeze** to hold the view. Drag the color scale handles to adjust contrast, or hover over the image to read frequency and level. Seeking, stopping, or restarting a loop clears the history at the discontinuity.
 
-Choose **Theme → Northern Lights** for a night-sky palette across the app and an **Aurora** view. The curtains in Aurora respond to bass, midrange, and treble energy measured from the processed signal, or from the original signal during original-only playback.
+Choose **Theme → Northern Lights** for a night-sky palette and the **Aurora** view. Bass sweeps the curtains, mids broaden the glow, and treble lights up the folds. Sudden rises in spectrum energy ripple through the sky. Aurora uses the processed signal when available and the original during original-only playback.
 
-Choose **Theme → Retro CRT** for an instrument-panel dashboard with raised keys, recessed readouts, and fader caps. The visualizer sits behind curved glass in every view, including Spectrogram and Aurora. Green highlights bloom like phosphor, and fine scanlines follow the display scale.
+Choose **Theme → Retro CRT** for an instrument-panel dashboard with raised keys, recessed readouts, and fader caps. The visualizer sits behind curved glass in the spectrum views and Spectrogram. Green highlights bloom like phosphor, and fine scanlines follow the display scale.
 
-Choose **Theme → Prism** for a light interface with processed traces and Music Bars colored by frequency. Its Spectrogram uses a separate color scale for level. **Theme → Sketched** puts the plots and controls on textured off-white paper with graphite outlines and a grayscale Spectrogram.
+Choose **Theme → Sketched** for softly textured off-white paper, muted graphite outlines and traces, and a shaded graphite Spectrogram.
 
 The spectrum dropdown keeps the measurement views available in every theme. **Theme → Classic** returns to the original palette. The app remembers the selected theme.
 

@@ -625,12 +625,15 @@ class ApplicationTest(unittest.TestCase):
         self.assertTrue(panel.aurora.isVisible())
         self.assertTrue(panel.aurora.timer.isActive())
         self.assertFalse(panel.spectrogram.isVisible())
+        idle_glow = panel.aurora._pixels[..., 3].mean()
         self.play()
         for _ in range(4096 // BLOCK_FRAMES):
             self.pump(BLOCK_FRAMES)
         self.wait(lambda: panel.aurora._energy[0] > 0.1)
         self.assertIsNone(panel.result.music)
         self.assertGreater(panel.aurora._target[0], panel.aurora._target[2])
+        self.assertGreater(panel.aurora._fold_target.max(), 0.1)
+        self.assertGreater(panel.aurora._pixels[..., 3].mean(), idle_glow + 5)
         panel.freeze.setChecked(True)
         self.assertFalse(panel.aurora.timer.isActive())
         panel.freeze.setChecked(False)
@@ -696,8 +699,9 @@ class ApplicationTest(unittest.TestCase):
         self.assertTrue(window.analysis_window.isVisible())
         window.analysis_window.close()
 
+        self.assertEqual(panel.mode.findText("Aurora"), -1)
         for view, widget in (("Raw", panel.graph), ("Music", panel.graph), ("Music Bars", panel.graph),
-                             ("Spectrogram", panel.spectrogram), ("Aurora", panel.aurora)):
+                             ("Spectrogram", panel.spectrogram)):
             panel.mode.setCurrentText(view)
             self.assertEqual(panel.mode.currentText(), view)
             self.assertIs(widget.parentWidget(), panel.screen)
@@ -707,18 +711,22 @@ class ApplicationTest(unittest.TestCase):
         window.palette_actions["northern_lights"].trigger()
         self.assertTrue(panel.aurora.isVisible())
         self.assertFalse(panel.crt_display.isEnabled())
+        window.palette_actions["retro_crt"].trigger()
+        self.assertEqual(panel.mode.currentText(), "Music Bars")
+        self.assertEqual(panel.mode.findText("Aurora"), -1)
+        self.assertFalse(panel.aurora.timer.isActive())
         window.palette_actions["classic"].trigger()
         self.assertEqual(panel.mode.currentText(), "Music Bars")
 
-    def test_prism_and_sketched_style_the_same_plot_in_the_popout(self):
-        self.start(with_window=True)
+    def test_removed_prism_falls_back_and_sketched_styles_the_popout(self):
+        settings = QSettings(str(Path(self.folder.name) / "appearance.ini"), QSettings.Format.IniFormat)
+        settings.setValue("appearance/theme", "prism")
+        self.start(with_window=True, preset_settings=settings)
         window = self.window
         panel = window.spectrum
         panel.mode.setCurrentText("Music Bars")
-        window.palette_actions["prism"].trigger()
-        self.assertIs(panel.palette_spec, theme.PRISM)
-        self.assertEqual(panel.wet.opts["pen"].brush().style(), Qt.BrushStyle.LinearGradientPattern)
-        self.assertEqual(panel.wet_bars.opts["brush"].style(), Qt.BrushStyle.LinearGradientPattern)
+        self.assertNotIn("prism", window.palette_actions)
+        self.assertIs(panel.palette_spec, theme.CLASSIC)
 
         panel.pop_out.click()
         window.palette_actions["sketched"].trigger()
@@ -730,6 +738,7 @@ class ApplicationTest(unittest.TestCase):
         self.assertEqual(panel.graph.backgroundBrush().style(), Qt.BrushStyle.TexturePattern)
         self.assertEqual(panel.wet.opts["pen"].brush().style(), Qt.BrushStyle.SolidPattern)
         self.assertEqual(panel.mode.currentText(), "Music Bars")
+        self.assertEqual(panel.mode.findText("Aurora"), -1)
         self.assertEqual(window.preset_store.settings.value("appearance/theme"), "sketched")
         self.assertFalse(popup.grab().isNull())
 

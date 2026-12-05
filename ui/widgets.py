@@ -82,9 +82,9 @@ class Panel(QFrame):
         with QPainter(self) as painter:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.drawTiledPixmap(bounds, theme.paper_texture(transparent=True))
-            painter.setPen(QPen(QColor(79, 65, 51, 104), .85))
+            painter.setPen(QPen(QColor(100, 88, 75, 52), .8))
             painter.drawPath(outline)
-            painter.setPen(QPen(QColor(82, 71, 56, 60), .8))
+            painter.setPen(QPen(QColor(100, 88, 75, 34), .8))
             for offset in (0, 3, 6, 9):
                 painter.drawLine(QPointF(right - 6 - offset, bottom - 1),
                                  QPointF(right - 1 - offset, bottom - 5))
