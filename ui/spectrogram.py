@@ -47,11 +47,11 @@ class SpectrogramView(pg.PlotWidget):
         self.setXRange(-self.HISTORY_SECONDS, 0, padding=0)
         self.image = pg.ImageItem(axisOrder="row-major")
         plot.addItem(self.image, ignoreBounds=True)
-        palette = pg.ColorMap(
-            [0, 0.16, 0.32, 0.48, 0.60, 0.74, 0.88, 1], theme.SPECTROGRAM_COLORS
-        )
+        stops = [0, 0.16, 0.32, 0.48, 0.60, 0.74, 0.88, 1]
+        self._color_map = pg.ColorMap(stops, theme.SPECTROGRAM_COLORS)
+        self._phosphor_map = pg.ColorMap(stops, theme.CRT_SPECTROGRAM_COLORS)
         self.colorbar = pg.ColorBarItem(
-            values=(-90, 0), colorMap=palette, width=14, label="Level (dBFS)",
+            values=(-90, 0), colorMap=self._color_map, width=14, label="Level (dBFS)",
             interactive=True, limits=(self.FLOOR_DB, 12), rounding=3,
             pen=theme.CLASSIC.muted, hoverPen=theme.CLASSIC.text, hoverBrush="#ffffff25",
             colorMapMenu=False,
@@ -64,7 +64,9 @@ class SpectrogramView(pg.PlotWidget):
         self.configure(1, (np.log10(20), np.log10(20_000)))
 
     def set_palette(self, palette):
-        theme.apply_plot(self, palette, background=theme.SPECTROGRAM_COLORS[0])
+        retro = palette is theme.RETRO_CRT
+        self.colorbar.setColorMap(self._phosphor_map if retro else self._color_map)
+        theme.apply_plot(self, palette, background=theme.CRT_GLASS if retro else theme.SPECTROGRAM_COLORS[0])
         theme.apply_axis(self.colorbar.getAxis("right"), palette)
 
     def configure(self, channels, bounds):

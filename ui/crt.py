@@ -1,4 +1,4 @@
-"""CRT optics and pointer correction for the main dashboard."""
+"""CRT optics and pointer correction for the visualizer glass."""
 import numpy as np
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QLinearGradient, QMouseEvent, QPainter, QPixmap, QWheelEvent
@@ -15,11 +15,12 @@ class CrtDisplay(QGraphicsEffect):
         QEvent.Type.MouseButtonDblClick, QEvent.Type.MouseMove, QEvent.Type.Wheel,
     })
 
-    def __init__(self, dashboard):
-        super().__init__(dashboard)
-        self.dashboard = dashboard
+    def __init__(self, surface):
+        super().__init__(surface)
+        self.surface = surface
         self._lens_size = None
         self._routing = False
+        self._drag_from_surface = False
         self._scanlines = QPixmap(1, 4)
         self._scanlines.fill(Qt.GlobalColor.transparent)
         with QPainter(self._scanlines) as painter:
@@ -71,27 +72,48 @@ class CrtDisplay(QGraphicsEffect):
         painter.restore()
 
     def source_point(self, point):
-        width, height = self.dashboard.width(), self.dashboard.height()
+        width, height = self.surface.width(), self.surface.height()
         x = 2 * point.x() / width - 1
         y = 2 * point.y() / height - 1
         sx, sy = self._source_coordinates(x, y)
         return QPointF((sx + 1) * width / 2, (sy + 1) * height / 2)
 
     def eventFilter(self, window, event):
-        # Remap before Qt hit-tests the dashboard so sliders, scroll areas, and plots
-        # receive normal widget events at the point underneath the curved display.
-        if self._routing or not self.isEnabled() or event.type() not in self.POINTER_EVENTS:
+        kind = event.type()
+        if self._routing or not self.isEnabled() or kind not in self.POINTER_EVENTS:
             return False
         pos = event.position()
-        origin = QPointF(self.dashboard.mapTo(self.dashboard.window(), self.dashboard.rect().topLeft()))
-        mapped = self.source_point(pos - origin) + origin
+        dashboard = self.surface.window()
+        origin = QPointF(self.surface.mapTo(dashboard, self.surface.rect().topLeft()))
+        target = dashboard.childAt(pos.toPoint())
+        inside = target is not None and self.surface.isAncestorOf(target)
+        press = kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick)
+        if press and event.buttons() == event.button():
+            self._drag_from_surface = inside
+        hover = kind == QEvent.Type.MouseMove and not event.buttons()
+        if kind == QEvent.Type.Wheel or hover:
+            route = inside
+        else:
+            route = self._drag_from_surface
+        if kind != QEvent.Type.Wheel and not event.buttons():
+            self._drag_from_surface = False
+        if not route:
+            return False
+
+        # Let Qt route events to the graph's real widgets after undoing the optical warp.
+        source = self.source_point(pos - origin)
+        if (press or kind == QEvent.Type.Wheel or hover) and not self.surface.rect().contains(source.toPoint()):
+            if press:
+                self._drag_from_surface = False
+            return not hover
+        mapped = source + origin
         global_pos = event.globalPosition() + mapped - pos
-        if event.type() == QEvent.Type.Wheel:
+        if kind == QEvent.Type.Wheel:
             forwarded = QWheelEvent(mapped, global_pos, event.pixelDelta(), event.angleDelta(),
                                     event.buttons(), event.modifiers(), event.phase(), event.inverted(),
                                     event.source(), event.pointingDevice())
         else:
-            forwarded = QMouseEvent(event.type(), mapped, mapped, global_pos, event.button(),
+            forwarded = QMouseEvent(kind, mapped, mapped, global_pos, event.button(),
                                     event.buttons(), event.modifiers(), event.source(), event.pointingDevice())
         forwarded.setTimestamp(event.timestamp())
         self._routing = True

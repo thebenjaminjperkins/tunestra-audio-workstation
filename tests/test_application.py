@@ -574,7 +574,7 @@ class ApplicationTest(unittest.TestCase):
         self.assertEqual(panel.mode.findText("Aurora"), -1)
         self.assertIs(detailed.palette_spec, theme.CLASSIC)
 
-    def test_retro_theme_warps_dashboard_and_routes_pointer_events(self):
+    def test_retro_theme_curves_each_visualizer_and_routes_plot_input(self):
         import student_dsp
 
         size = 4096
@@ -589,7 +589,9 @@ class ApplicationTest(unittest.TestCase):
         self.assertIs(window.palette_spec, theme.RETRO_CRT)
         self.assertIs(window.inspection.palette_spec, theme.RETRO_CRT)
         self.assertEqual(window.preset_store.settings.value("appearance/theme"), "retro_crt")
-        self.assertTrue(window.crt_display.isEnabled())
+        self.assertIsNone(window.centralWidget().graphicsEffect())
+        self.assertIs(panel.screen.graphicsEffect(), panel.crt_display)
+        self.assertTrue(panel.crt_display.isEnabled())
         self.assertEqual(panel.mode.currentText(), "Music Bars")
         self.assertTrue(panel.graph.isVisible())
         self.assertFalse(window.grab().isNull())
@@ -598,17 +600,17 @@ class ApplicationTest(unittest.TestCase):
             self.pump(BLOCK_FRAMES)
         self.wait(lambda: panel.dry_bars.isVisible())
 
-        dashboard = window.centralWidget()
-
         def glass_position(widget, point):
-            source = QPointF(widget.mapTo(dashboard, point))
+            source = QPointF(widget.mapTo(panel.screen, point))
             glass = QPointF(source)
             for _ in range(6):
-                glass += source - window.crt_display.source_point(glass)
-            return dashboard.mapTo(window, glass.toPoint())
+                glass += source - panel.crt_display.source_point(glass)
+            return panel.screen.mapTo(window, glass.toPoint())
 
         viewport = panel.graph.viewport()
-        pos = glass_position(viewport, viewport.rect().center())
+        plot_point = QPoint(4 * viewport.width() // 5, viewport.height() // 5)
+        pos = glass_position(viewport, plot_point)
+        self.assertNotEqual(pos, viewport.mapTo(window, plot_point))
         graph_range = panel.graph.viewRange()[0]
         wheel = QWheelEvent(pos, window.mapToGlobal(pos), QPoint(), QPoint(0, 120),
                             Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
@@ -617,17 +619,23 @@ class ApplicationTest(unittest.TestCase):
         zoomed_range = panel.graph.viewRange()[0]
         self.assertLess(zoomed_range[1] - zoomed_range[0], graph_range[1] - graph_range[0])
 
-        # Click an edge which only belongs to Filter Analysis after the lens transform.
         button = window.open_analysis
-        pos = glass_position(button, QPoint(2, button.height() // 2))
-        self.assertIsNot(window.childAt(pos), button)
+        pos = button.mapTo(window, QPoint(2, button.height() // 2))
         QTest.mouseClick(window.windowHandle(), Qt.MouseButton.LeftButton, pos=pos)
         self.assertTrue(window.analysis_window.isVisible())
         window.analysis_window.close()
 
+        for view, widget in (("Raw", panel.graph), ("Music", panel.graph), ("Music Bars", panel.graph),
+                             ("Spectrogram", panel.spectrogram), ("Aurora", panel.aurora)):
+            panel.mode.setCurrentText(view)
+            self.assertEqual(panel.mode.currentText(), view)
+            self.assertIs(widget.parentWidget(), panel.screen)
+            self.assertTrue(widget.isVisible())
+        panel.mode.setCurrentText("Music Bars")
+
         window.palette_actions["northern_lights"].trigger()
         self.assertTrue(panel.aurora.isVisible())
-        self.assertFalse(window.crt_display.isEnabled())
+        self.assertFalse(panel.crt_display.isEnabled())
         window.palette_actions["classic"].trigger()
         self.assertEqual(panel.mode.currentText(), "Music Bars")
 

@@ -4,7 +4,7 @@ from math import ceil, floor, log10
 import numpy as np
 from PySide6.QtCore import Qt, Signal, QSignalBlocker
 from PySide6.QtWidgets import (
-    QApplication, QBoxLayout, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout,
+    QApplication, QBoxLayout, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame,
     QGraphicsEllipseItem, QHBoxLayout, QHeaderView, QMessageBox, QPushButton, QSizePolicy, QTabWidget,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
@@ -15,6 +15,7 @@ from ui import theme
 from ui.bands import BandEditor
 from audio.analysis import grouped_music_spectrum
 from ui.aurora import AuroraView
+from ui.crt import CrtDisplay
 from ui.spectrogram import SpectrogramView
 from ui.widgets import ElidedLabel, Panel, fit_response_y, frequency_text, label, ordered_filters, save_path
 from contracts import EqualizerSettings, FILTER_TYPES, GAIN_FILTERS, MusicSpectrumConfig, SpectrumConfig
@@ -160,6 +161,20 @@ class SpectrumPanel(Panel):
         zoom_row.addWidget(self.zoom)
         tools.addWidget(zoom_tools)
         self.body.addWidget(self.frequency_tools)
+        bezel = QFrame()
+        bezel.setObjectName("visualizerBezel")
+        self.screen_frame = QVBoxLayout(bezel)
+        self.screen_frame.setContentsMargins(0, 0, 0, 0)
+        self.screen = QWidget()
+        self.screen.setObjectName("visualizerGlass")
+        self.screen.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        screen_layout = QVBoxLayout(self.screen)
+        screen_layout.setContentsMargins(0, 0, 0, 0)
+        screen_layout.setSpacing(6)
+        self.crt_display = CrtDisplay(self.screen)
+        self.screen.setGraphicsEffect(self.crt_display)
+        self.screen_frame.addWidget(self.screen)
+        self.body.addWidget(bezel, 1)
         self.graph = plot("Amplitude", "dBFS", frequency=True)
         self.graph.setMinimumHeight(132)
         self.graph.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
@@ -174,19 +189,19 @@ class SpectrumPanel(Panel):
         for bars in (self.dry_bars, self.wet_bars):
             self.graph.addItem(bars)
             bars.hide()
-        self.body.addWidget(self.graph, 1)
+        screen_layout.addWidget(self.graph, 1)
         self.spectrogram = SpectrogramView()
-        self.body.addWidget(self.spectrogram, 1)
+        screen_layout.addWidget(self.spectrogram, 1)
         self.spectrogram.cursor_changed.connect(self.frequency_cursor.setText)
         self.aurora = AuroraView()
-        self.body.addWidget(self.aurora, 1)
+        screen_layout.addWidget(self.aurora, 1)
         self.delta_graph = plot("Processed − original", "dB", frequency=True, legend=False)
         self.delta_graph.setFixedHeight(132)
         self.delta_graph.setYRange(-24, 24, padding=0)
         self.delta_zero = pg.InfiniteLine(pos=0, angle=0, pen=self.palette_spec.muted)
         self.delta_graph.addItem(self.delta_zero)
         self.delta = self.delta_graph.plot(pen=pg.mkPen(self.palette_spec.heading, width=2))
-        self.body.addWidget(self.delta_graph, 0)
+        screen_layout.addWidget(self.delta_graph)
         self.frequency_plots = (self.graph, self.delta_graph)
         self.cursors = []
         self.cursor_connections = []
@@ -353,6 +368,8 @@ class SpectrumPanel(Panel):
 
     def _mode_changed(self, *_):
         music = self.is_music
+        if not self.is_aurora:
+            self._prior_mode = self.mode.currentText()
         self.music_controls.setVisible(music)
         self.spectrogram_controls.setVisible(self.is_spectrogram)
         analytical = not self.is_aurora
@@ -380,9 +397,14 @@ class SpectrumPanel(Panel):
         self._redraw()
 
     def set_palette(self, palette):
+        previous = self.palette_spec
         self.palette_spec = palette
+        retro = palette is theme.RETRO_CRT
+        self.crt_display.setEnabled(retro)
+        horizontal, vertical = (10, 8) if retro else (0, 0)
+        self.screen_frame.setContentsMargins(horizontal, vertical, horizontal, vertical)
         for graph in self.frequency_plots:
-            theme.apply_plot(graph, palette)
+            theme.apply_plot(graph, palette, background=theme.CRT_GLASS if retro else None)
         self.spectrogram.set_palette(palette)
         self.dry_bars.setOpts(brush=palette.original)
         self.wet_bars.setOpts(brush=palette.accent)
@@ -393,11 +415,12 @@ class SpectrumPanel(Panel):
 
         aurora_index = self.mode.findText("Aurora")
         with QSignalBlocker(self.mode):
-            if palette is theme.NORTHERN_LIGHTS and aurora_index < 0:
-                self._prior_mode = self.mode.currentText()
-                self.mode.addItem("Aurora")
-                self.mode.setCurrentText("Aurora")
-            elif palette is not theme.NORTHERN_LIGHTS and aurora_index >= 0:
+            if palette in (theme.NORTHERN_LIGHTS, theme.RETRO_CRT):
+                if aurora_index < 0:
+                    self.mode.addItem("Aurora")
+                if palette is theme.NORTHERN_LIGHTS and previous is not palette:
+                    self.mode.setCurrentText("Aurora")
+            elif aurora_index >= 0:
                 if self.is_aurora:
                     self.mode.setCurrentText(self._prior_mode)
                 self.mode.removeItem(aurora_index)
