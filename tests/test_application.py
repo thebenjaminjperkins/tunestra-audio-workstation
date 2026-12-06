@@ -823,6 +823,12 @@ class ApplicationTest(unittest.TestCase):
         self.assertFalse(panel.scope.grab().isNull())
         panel.scope_trails.click()
         self.assertTrue(panel.scope.trails)
+        panel.response_toggle.click()
+        self.wait(lambda: panel._scope_composite is not None)
+        combined = panel._scope_composite
+        self.assertEqual(combined.size(), panel.scope.raster_size(panel.screen.size()))
+        self.pump(BLOCK_FRAMES)
+        self.wait(lambda: panel._scope_composite is not combined)
 
         mono = self.path.with_name("mono.wav")
         sf.write(mono, self.dry[:, 0], 48_000, subtype="FLOAT")

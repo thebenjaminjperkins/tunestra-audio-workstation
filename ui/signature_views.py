@@ -2,15 +2,17 @@
 from collections import deque
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QLineF, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
 from PySide6.QtWidgets import QSizePolicy, QWidget
-from pyqtgraph.functions import arrayToQPath, arrayToQPolygonF
+from pyqtgraph.functions import arrayToQPolygonF
 
 from ui import theme
 
 
 class PhosphorScope(QWidget):
+    RASTER_LIMIT = QSize(1024, 576)
+
     def __init__(self):
         super().__init__()
         self.setAccessibleName("Phosphor scope")
@@ -20,6 +22,7 @@ class PhosphorScope(QWidget):
         self.channels = 1
         self.trails = False
         self._frame = None
+        self._background = None
 
     def set_trails(self, enabled):
         self.trails = enabled
@@ -29,6 +32,7 @@ class PhosphorScope(QWidget):
     def set_channels(self, channels):
         if channels != self.channels:
             self.channels = channels
+            self._background = None
             self.clear()
 
     def clear(self):
@@ -44,29 +48,28 @@ class PhosphorScope(QWidget):
         self.update()
 
     def paintEvent(self, event):
-        size = self.size().scaled(1152, 648, Qt.AspectRatioMode.KeepAspectRatio)
-        if self.width() <= size.width() and self.height() <= size.height():
-            size = self.size()
-        if self._frame is None or self._frame.size() != size:
-            self._render_frame(size)
+        frame = self.raster_frame()
         with QPainter(self) as painter:
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            painter.drawImage(self.rect(), self._frame)
+            painter.drawImage(self.rect(), frame)
 
-    def _render_frame(self, size):
-        self._frame = QImage(size, QImage.Format.Format_RGB32)
-        w, h = size.width(), size.height()
-        bounds = QRectF(0, 0, w, h)
-        center = QPointF(w / 2, h / 2)
-        stereo = self.channels == 2
-        if stereo:
-            side = max(1, min(w, h) - 44)
-            area = QRectF(center.x() - side / 2, center.y() - side / 2, side, side)
-        else:
-            area = bounds.adjusted(26, 24, -26, -24)
-        with QPainter(self._frame) as painter:
+    @classmethod
+    def raster_size(cls, size):
+        if size.width() <= cls.RASTER_LIMIT.width() and size.height() <= cls.RASTER_LIMIT.height():
+            return size
+        return size.scaled(cls.RASTER_LIMIT, Qt.AspectRatioMode.KeepAspectRatio)
+
+    def raster_frame(self):
+        size = self.raster_size(self.size())
+        if self._frame is None or self._frame.size() != size:
+            self._render_frame(size)
+        return self._frame
+
+    def _draw_background(self, size, bounds, center, area, stereo):
+        self._background = QImage(size, QImage.Format.Format_RGB32)
+        with QPainter(self._background) as painter:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            glow = QRadialGradient(center, max(h, w * .48))
+            glow = QRadialGradient(center, max(bounds.height(), bounds.width() * .48))
             glow.setColorAt(0, QColor("#1A3020"))
             glow.setColorAt(1, QColor("#0B1510"))
             painter.fillRect(bounds, glow)
@@ -85,6 +88,23 @@ class PhosphorScope(QWidget):
                 painter.setPen(QColor("#A9BC92"))
                 painter.drawText(QPointF(area.right() + 6, center.y() + 4), "L")
                 painter.drawText(QPointF(center.x() + 4, area.top() - 4), "R")
+
+    def _render_frame(self, size):
+        w, h = size.width(), size.height()
+        bounds = QRectF(0, 0, w, h)
+        center = bounds.center()
+        stereo = self.channels == 2
+        if stereo:
+            side = max(1, min(w, h) - 44)
+            area = QRectF(center.x() - side / 2, center.y() - side / 2, side, side)
+        else:
+            area = bounds.adjusted(26, 24, -26, -24)
+        if self._background is None or self._background.size() != size:
+            self._draw_background(size, bounds, center, area, stereo)
+        self._frame = QImage(self._background)
+        if not self.traces:
+            return
+        with QPainter(self._frame) as painter:
             painter.setClipRect(area)
             traces = tuple(self.traces) if self.trails else tuple(self.traces)[-1:]
             scale = max(.25, max((float(np.max(np.abs(trace))) for trace in self.traces), default=0))
@@ -97,19 +117,21 @@ class PhosphorScope(QWidget):
                 y = center.y() - samples[:, 1 if stereo else 0] * (area.height() * .48 / scale)
                 # The CRT glass adds bloom to the bright beam. Older passes use a thinner, faded stroke.
                 painter.setRenderHint(QPainter.RenderHint.Antialiasing, fresh)
-                painter.setPen(QPen(QColor(208, 255, 163, 229 if fresh else (index + 1) * 14),
-                                    1.4 if fresh else 1.0))
+                pen = QPen(QColor(208, 255, 163, 244 if fresh else (index + 1) * 14))
+                pen.setCosmetic(True)
+                painter.setPen(pen)
                 if stereo:
                     # A large step between samples is a beam jump. Leave that part blank.
-                    steps = np.diff(samples, axis=0, append=samples[-1:])
+                    steps = np.diff(samples, axis=0)
                     connect = np.hypot(steps[:, 0], steps[:, 1]) < .24 * scale
-                    if not connect.all():
-                        painter.drawPath(arrayToQPath(x, y, connect=connect, finiteCheck=False))
-                        isolated = ~(np.r_[False, connect[:-1]] | np.r_[connect[:-1], False])
-                        if isolated.any():
-                            painter.drawPoints(arrayToQPolygonF(x[isolated], y[isolated]))
-                        continue
-                painter.drawPolyline(arrayToQPolygonF(x, y))
+                    # Independent cosmetic lines avoid stroking a large, self-intersecting path.
+                    painter.drawLines([QLineF(a, b, c, d) for a, b, c, d in
+                                       zip(x[:-1][connect], y[:-1][connect], x[1:][connect], y[1:][connect])])
+                    isolated = ~(np.r_[False, connect] | np.r_[connect, False])
+                    if isolated.any():
+                        painter.drawPoints(arrayToQPolygonF(x[isolated], y[isolated]))
+                else:
+                    painter.drawPolyline(arrayToQPolygonF(x, y))
 
 
 class ContourStudy(QWidget):

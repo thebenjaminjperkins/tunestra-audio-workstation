@@ -36,6 +36,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.previous = None
         self.last_display = None
+        self._display_error = ""
         self.last_inspection = None
         self.closing = False
         self.loop_markers = (0, 0)
@@ -99,7 +100,7 @@ class MainWindow(QMainWindow):
         self.analysis_window.finished.connect(self._restore_sidebar)
         self.inspection.band_editor.apply_bands.connect(self._apply_bands)
         self.spectrum.music_config_changed.connect(lambda config: self.transport.send("music_config", config))
-        self.spectrum.scope_requested.connect(lambda enabled: self.transport.send("scope", enabled))
+        self.spectrum.scope_requested.connect(self._scope_requested)
 
         self.settings_timer = QTimer(self, singleShot=True, interval=45)
         self.settings_timer.timeout.connect(self._send_settings)
@@ -115,7 +116,7 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence.StandardKey.Copy, self.inspection.table,
                   context=Qt.ShortcutContext.WidgetWithChildrenShortcut,
                   activated=lambda: self.inspection.copy_coefficients(selected_only=True))
-        self.timer = QTimer(self, interval=25)
+        self.timer = QTimer(self, interval=25, timerType=Qt.TimerType.PreciseTimer)
         self.timer.timeout.connect(self._poll)
         self.transport = transport if transport is not None else Transport(prefer_system_audio=True)
         saved_theme = self.preset_store.settings.value("appearance/theme", "classic")
@@ -214,7 +215,11 @@ class MainWindow(QMainWindow):
             self.preset_store.settings.setValue("appearance/theme", key)
 
     def _style_status(self, state):
-        color = self.palette_spec.error if state.error or state.backend_error else self.palette_spec.muted
+        color = self.palette_spec.muted
+        if state.error or state.backend_error:
+            color = self.palette_spec.error
+        elif self._display_error:
+            color = self.palette_spec.heading
         self.backend.setStyleSheet(f"color: {color}")
         if self.peak_clipped:
             self.peak.setStyleSheet(f"color: {self.palette_spec.error}")
@@ -624,6 +629,10 @@ class MainWindow(QMainWindow):
         if index >= 0:
             self._flush_settings()
             self.transport.send("processed", bool(self.mode.itemData(index)))
+
+    def _scope_requested(self, enabled):
+        self.timer.setInterval(16 if enabled else 25)
+        self.transport.send("scope", enabled)
 
     def _open_analysis_window(self):
         if self.analysis_window.isMinimized():
@@ -1045,6 +1054,7 @@ class MainWindow(QMainWindow):
                 self.source.setCurrentIndex(index)
         if old is None or state.generation != old.generation:
             self.spectrum.clear()
+            self._display_error = ""
             self.peak.setText("Sample peak —")
             self.peak_meter.setValue(-60)
             self._clear_clip()
@@ -1101,12 +1111,7 @@ class MainWindow(QMainWindow):
             self.audition.setCurrentIndex(int(state.audition_original))
             self.level_match.setChecked(state.match_audition)
         self._show_music_transport(state)
-        if state.live:
-            self.time.setText(f"LIVE · {clock(state.position, info.sample_rate)}")
-        elif info and not self.seek.isSliderDown():
-            with QSignalBlocker(self.seek):
-                self.seek.setValue(round(state.position * MAX_SLIDER / info.frames))
-            self._set_time(state.position, info)
+        self._update_position(state)
         if not self.settings_timer.isActive() and (
             old is None or state.settings != old.settings
             or (state.error and (state.message != old.message or not old.error))
@@ -1154,18 +1159,30 @@ class MainWindow(QMainWindow):
         if info and info.path is None:
             self.export.setToolTip("WAV export is available for files.")
         self.status.setText(state.mode)
+        self._show_backend_status(state)
+
+    def _update_position(self, state):
+        info = state.info
+        if state.live:
+            self.time.setText(f"LIVE · {clock(state.position, info.sample_rate)}")
+        elif info and not self.seek.isSliderDown():
+            with QSignalBlocker(self.seek):
+                self.seek.setValue(round(state.position * MAX_SLIDER / info.frames))
+            self._set_time(state.position, info)
+
+    def _show_backend_status(self, state):
         capability_names = {"eq": "EQ", "live_updates": "live EQ", "filter_analysis": "filter analysis",
                             "levels": "levels", "spectrum": "spectrum", "music_spectrum": "Music spectrum",
                             "master_compensated_spectrum": "master comparison",
                             "configurable_bands": "band editor", "configurable_music": "Music controls"}
-        capability = "DSP ready · " + ", ".join(capability_names[name] for name in sorted(caps))
+        capability = "DSP ready · " + ", ".join(capability_names[name] for name in sorted(state.capabilities))
         if state.backend_error:
             capability = ""
-        elif not caps:
+        elif not state.capabilities:
             capability = "Student DSP pending"
         routing = "" if state.live else state.device_message
         notes = [text for text in (state.backend_error, state.message, routing, capability) if text]
-        self.backend.set_full_text(" · ".join(notes))
+        self.backend.set_full_text(self._display_error or " · ".join(notes))
         self._style_status(state)
 
     def _update_filters(self, state, adjustable):
@@ -1244,7 +1261,13 @@ class MainWindow(QMainWindow):
         state = self.transport.state
         old = self.previous
         if state is not old:
-            self._state_changed(state, old)
+            # The audio cursor advances much more often than the dashboard controls change.
+            if (old is not None and old.snapshot is state.snapshot
+                    and replace(state, position=old.position, audible_revision=old.audible_revision) == old):
+                if state.position != old.position:
+                    self._update_position(state)
+            else:
+                self._state_changed(state, old)
             self.previous = state
         worker = self.transport.analysis
         inspection = self._current_inspection(state)
@@ -1283,9 +1306,9 @@ class MainWindow(QMainWindow):
                     self.peak_clipped = True
                     self.clip.show()
                     self.peak.setStyleSheet(f"color: {self.palette_spec.error}")
-            if display.error:
-                self.backend.set_full_text(display.error)
-                self.backend.setStyleSheet(f"color: {self.palette_spec.heading}")
+            if display.error != self._display_error:
+                self._display_error = display.error
+                self._show_backend_status(state)
         try:
             result = self.transport.export_results.get_nowait()
         except Empty:

@@ -2,14 +2,14 @@
 from math import ceil, floor, log10
 
 import numpy as np
-from PySide6.QtCore import QEvent, Qt, Signal, QSignalBlocker
+from PySide6.QtCore import QEvent, QPoint, QRectF, Qt, Signal, QSignalBlocker
 from PySide6.QtWidgets import (
     QApplication, QBoxLayout, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame,
     QGraphicsEllipseItem, QGraphicsView, QHBoxLayout, QHeaderView, QMessageBox, QPushButton, QSizePolicy, QTabWidget,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 import pyqtgraph as pg
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QImage, QPainter
 
 from ui import theme
 from ui.bands import BandEditor
@@ -107,6 +107,7 @@ class ResponsePreview(QWidget):
 
     def __init__(self):
         super().__init__()
+        self._raster = None
         self.setObjectName("responsePreview")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.body = QVBoxLayout(self)
@@ -127,10 +128,12 @@ class ResponsePreview(QWidget):
         self.set_palette(theme.CLASSIC)
 
     def set_palette(self, palette):
+        self._raster = None
         self.curve.setPen(pg.mkPen(palette.accent, width=2))
         self.baseline.setPen(pg.mkPen(palette.muted, style=Qt.PenStyle.DotLine))
 
     def update_response(self, analysis, rate, *, original, bypass, available, has_source):
+        self._raster = None
         lower, upper = frequency_bounds(rate)
         self.graph.setMouseEnabled(x=False, y=False)
         self.graph.setXRange(lower, upper, padding=0)
@@ -155,6 +158,15 @@ class ResponsePreview(QWidget):
                       "Select an audio source" if not has_source else "Waiting for response")
         fit_response_y(self.graph, traces, 24)
         self.status.set_full_text(status)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._raster = None
+
+    def raster_frame(self):
+        if self._raster is None:
+            self._raster = self.grab().toImage()
+        return self._raster
 
 
 class SpectrumPanel(Panel):
@@ -298,6 +310,9 @@ class SpectrumPanel(Panel):
         self.aurora = AuroraView()
         screen_layout.addWidget(self.aurora, 1)
         self.scope = PhosphorScope()
+        self._scope_composite = None
+        self._scope_composite_key = None
+        self.crt_display.raster_source = self._scope_raster
         self.scope_trails.toggled.connect(self.scope.set_trails)
         screen_layout.addWidget(self.scope, 1)
         self.contour = ContourStudy()
@@ -359,6 +374,36 @@ class SpectrumPanel(Panel):
         if visible:
             self._fit_response_preview(self.screen.size())
         self.response_preview.setVisible(visible)
+
+    def _scope_raster(self):
+        if not self.is_scope or not self.scope.isVisible():
+            return None
+        scope_size = self.scope.size()
+        glass_size = self.screen.size()
+        if scope_size.height() != glass_size.height():
+            return None
+        frame = self.scope.raster_frame()
+        if not self.response_preview.isVisible():
+            return frame if scope_size == glass_size else None
+
+        response_rect = self.response_preview.geometry()
+        if response_rect.right() != self.screen.rect().right():
+            return None
+        response = self.response_preview.raster_frame()
+        key = (frame.cacheKey(), response.cacheKey(), response_rect, glass_size)
+        if key != self._scope_composite_key:
+            size = self.scope.raster_size(glass_size)
+            image = QImage(size, QImage.Format.Format_RGB32)
+            image.fill(QColor(theme.DISPLAY_SURFACES[self.palette_spec]))
+            with QPainter(image) as painter:
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+                painter.scale(size.width() / glass_size.width(), size.height() / glass_size.height())
+                scope_rect = self.scope.rect().translated(self.scope.mapTo(self.screen, QPoint()))
+                painter.drawImage(QRectF(scope_rect), frame)
+                painter.drawImage(QRectF(response_rect), response)
+            self._scope_composite = image
+            self._scope_composite_key = key
+        return self._scope_composite
 
     def _fit_response_preview(self, size):
         width = max(180, min(size.width() * 29 // 100, size.height()))

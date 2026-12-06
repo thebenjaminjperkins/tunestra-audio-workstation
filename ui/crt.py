@@ -24,6 +24,7 @@ class CrtDisplay(QGraphicsEffect):
     def __init__(self, surface):
         super().__init__(surface)
         self.surface = surface
+        self.raster_source = None
         self._lens_size = None
         self._routing = False
         self._drag_from_surface = False
@@ -234,10 +235,16 @@ class CrtDisplay(QGraphicsEffect):
         painter.fillRect(bounds.intersected(QRectF(0, center - band, bounds.width(), 2 * band)), sweep)
 
     def draw(self, painter):
-        pixmap = self.sourcePixmap(Qt.CoordinateSystem.LogicalCoordinates, mode=self.PixmapPadMode.NoPad)
-        if pixmap.isNull():
-            return
-        size = pixmap.deviceIndependentSize()
+        image = self.raster_source() if self.raster_source is not None else None
+        if image is None:
+            pixmap = self.sourcePixmap(Qt.CoordinateSystem.LogicalCoordinates, mode=self.PixmapPadMode.NoPad)
+            if pixmap.isNull():
+                return
+            size = pixmap.deviceIndependentSize()
+            key = (False, pixmap.cacheKey())
+        else:
+            size = self.surface.size()
+            key = (True, image.cacheKey())
         bounds = QRectF(0, 0, size.width(), size.height())
         if self._glass is None:
             self._glass = self._build_glass()
@@ -245,9 +252,9 @@ class CrtDisplay(QGraphicsEffect):
         if resized:
             self._build_aperture(bounds)
         # Qt can issue a new pixmap for an unchanged frame during the sweep.
-        key = pixmap.cacheKey()
         if resized or key != self._raster_key:
-            image = pixmap.toImage()
+            if image is None:
+                image = pixmap.toImage()
             if resized or image != self._source_image:
                 self._rasterize(image, bounds)
                 self._source_image = image
