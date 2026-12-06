@@ -96,6 +96,7 @@ class Transport:
         self.decoded = 0
         self.underruns = 0
         self._dry_delay = None
+        self._last_audition = None
         self._level_matcher = LevelMatcher()
         self.thread = Thread(target=self._run, name="Playback DSP owner")
         self.thread.start()
@@ -194,6 +195,7 @@ class Transport:
         self.analysis.invalidate(generation)
         self.decoded = frame
         self._dry_delay = None
+        self._last_audition = None
         self._level_matcher.reset()
         self._publish(position=frame, generation=generation, **values)
         if self.source is not None:
@@ -385,6 +387,9 @@ class Transport:
     def _cmd_processed(self, processed):
         if processed and "eq" not in self.state.capabilities:
             return
+        if self.state.live and self.state.processed:
+            self._cmd_audition(not processed)
+            return
         if processed == self.state.processed:
             return
         resume_live = self.state.live and self.state.running
@@ -414,7 +419,9 @@ class Transport:
 
     def _start(self):
         if self.pipe is None:
-            if self.state.live:
+            if self.state.system_live:
+                self.pipe = PlaybackPipe(self.state.position, queue_blocks=3)
+            elif self.state.live:
                 self.pipe = PlaybackPipe(self.state.position)
             else:
                 self.pipe = PlaybackPipe(self.state.position,
@@ -642,18 +649,35 @@ class Transport:
                 aligned = np.concatenate((self._dry_delay, dry), axis=0)
                 dry, self._dry_delay = aligned[:-latency], aligned[-latency:].copy()
                 dry.setflags(write=False)
-            matched = None
-            if self.state.processed and self.state.match_audition:
-                matched = self._level_matcher.apply(dry, wet, self.state.audition_original,
-                                                    info.sample_rate)
+            listening = None
+            original = self.state.audition_original
+            match = self.state.processed and self.state.match_audition
+            if match:
+                listening = self._level_matcher.apply(dry, wet, original, info.sample_rate)
+            if info.live and self._last_audition not in (None, original):
+                previous = dry if self._last_audition else wet
+                if match:
+                    previous = self._level_matcher.matched_signal(previous, self._last_audition)
+                target = listening if listening is not None else (dry if original else wet)
+                listening = self._crossfade(previous, target, info.sample_rate)
+            self._last_audition = original
             self.decoded += len(dry)
             self.pipe.queue.append(AudioBlock(stamp, dry, wet, self.state.processed, transition,
                                               eof=not loop and self.decoded == info.frames,
                                               master_gain_db=master_gain_db,
-                                              audition_original=self.state.audition_original,
-                                              matched_playback=matched))
+                                              audition_original=original,
+                                              listening_output=listening))
         if not info.live and not loop and self.decoded >= info.frames:
             self.pipe.input_done = True
+
+    @staticmethod
+    def _crossfade(previous, target, rate):
+        listening = target.copy()
+        count = min(len(listening), max(2, round(rate * .004)))
+        ramp = np.linspace(0, 1, count)[:, None]
+        listening[:count] = previous[:count] * (1 - ramp) + listening[:count] * ramp
+        listening.setflags(write=False)
+        return listening
 
     def _drain(self, *, drained=False):
         revision = self.state.audible_revision

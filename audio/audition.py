@@ -25,6 +25,9 @@ class LevelMatcher:
             self.original_power += weight * (dry_power - self.original_power)
             self.processed_power += weight * (wet_power - self.processed_power)
             self.active = True
+        return self.matched_signal(signal, listen_original)
+
+    def matched_signal(self, signal, listen_original):
         if not self.active:
             return signal
         power = self.original_power if listen_original else self.processed_power

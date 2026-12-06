@@ -185,6 +185,8 @@ class SpectrumPanel(Panel):
         self.processed.setChecked(True)
         self.freeze = QCheckBox("Freeze")
         self.freeze.setToolTip("Hold the current display while playback continues.")
+        self.scope_trails = QCheckBox("Trails")
+        self.scope_trails.setToolTip("Blend recent scope traces for a phosphor afterglow.")
         self.compensate = QCheckBox("Compensate Master")
         self.channel = QComboBox()
         self.channel.setAccessibleName("Spectrum channel")
@@ -198,7 +200,8 @@ class SpectrumPanel(Panel):
         self.response_toggle = QPushButton("EQ Response", checkable=True)
         self.response_toggle.setToolTip("Show the combined EQ response beside the visualizer.")
         self.set_window_controls(detached=False, fullscreen=False)
-        for control in (self.mode, self.trace_controls, self.freeze, self.response_toggle, self.pop_out, self.fullscreen):
+        for control in (self.mode, self.trace_controls, self.scope_trails, self.freeze,
+                        self.response_toggle, self.pop_out, self.fullscreen):
             bar.addWidget(control)
         self.header_bar = bar
         self.header = QVBoxLayout()
@@ -295,6 +298,7 @@ class SpectrumPanel(Panel):
         self.aurora = AuroraView()
         screen_layout.addWidget(self.aurora, 1)
         self.scope = PhosphorScope()
+        self.scope_trails.toggled.connect(self.scope.set_trails)
         screen_layout.addWidget(self.scope, 1)
         self.contour = ContourStudy()
         screen_layout.addWidget(self.contour, 1)
@@ -522,6 +526,7 @@ class SpectrumPanel(Panel):
         self.spectrogram.setVisible(self.is_spectrogram)
         self.aurora.setVisible(self.is_aurora)
         self.scope.setVisible(self.is_scope)
+        self.scope_trails.setVisible(self.is_scope)
         self.contour.setVisible(self.is_contour)
         self.scope_requested.emit(self.is_scope)
         self.trace_controls.setVisible(analytical)

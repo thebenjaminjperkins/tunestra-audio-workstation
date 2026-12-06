@@ -156,12 +156,14 @@ class AnalysisWorker:
                 while length - (history[0].end - history[0].start) >= history_size:
                     dropped = history.popleft()
                     length -= dropped.end - dropped.start
-                spectrum_ready = has_spectrum and length >= self.config.fft_size
-                music_ready = has_music and length >= music_config.fft_size
-                refresh_due = last_display is None or end - last_display >= stamp.sample_rate / 24
+                scope_enabled = self.scope_enabled
+                spectrum_ready = not scope_enabled and has_spectrum and length >= self.config.fft_size
+                music_ready = not scope_enabled and has_music and length >= music_config.fft_size
+                refresh_rate = 50 if scope_enabled else 24
+                refresh_due = last_display is None or end - last_display >= stamp.sample_rate / refresh_rate
                 # Publish the first full window even if a partial level update just ran.
                 first_window = (spectrum_ready and not showed_spectrum) or (music_ready and not showed_music)
-                if first_window or (refresh_due and (spectrum_ready or music_ready or has_levels or self.scope_enabled)):
+                if first_window or (refresh_due and (spectrum_ready or music_ready or has_levels or scope_enabled)):
                     self._display(history, length, end, spectrum_ready, music_ready, music_config)
                     last_display = end
                     showed_spectrum = spectrum_ready

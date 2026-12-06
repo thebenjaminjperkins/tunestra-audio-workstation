@@ -5,7 +5,7 @@ import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
 from PySide6.QtWidgets import QSizePolicy, QWidget
-from pyqtgraph.functions import arrayToQPolygonF
+from pyqtgraph.functions import arrayToQPath, arrayToQPolygonF
 
 from ui import theme
 
@@ -18,7 +18,13 @@ class PhosphorScope(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         self.traces = deque(maxlen=4)
         self.channels = 1
+        self.trails = False
         self._frame = None
+
+    def set_trails(self, enabled):
+        self.trails = enabled
+        self._frame = None
+        self.update()
 
     def set_channels(self, channels):
         if channels != self.channels:
@@ -80,20 +86,30 @@ class PhosphorScope(QWidget):
                 painter.drawText(QPointF(area.right() + 6, center.y() + 4), "L")
                 painter.drawText(QPointF(center.x() + 4, area.top() - 4), "R")
             painter.setClipRect(area)
+            traces = tuple(self.traces) if self.trails else tuple(self.traces)[-1:]
             scale = max(.25, max((float(np.max(np.abs(trace))) for trace in self.traces), default=0))
-            for index, trace in enumerate(self.traces):
-                fresh = index == len(self.traces) - 1
+            for index, trace in enumerate(traces):
+                fresh = index == len(traces) - 1
                 samples = trace if fresh else trace[::2]
                 x = center.x() + samples[:, 0] * (area.width() * .48 / scale) if stereo else (
                     np.linspace(area.left(), area.right(), len(samples))
                 )
                 y = center.y() - samples[:, 1 if stereo else 0] * (area.height() * .48 / scale)
-                points = arrayToQPolygonF(x, y)
                 # The CRT glass adds bloom to the bright beam. Older passes use a thinner, faded stroke.
                 painter.setRenderHint(QPainter.RenderHint.Antialiasing, fresh)
                 painter.setPen(QPen(QColor(208, 255, 163, 229 if fresh else (index + 1) * 14),
                                     1.4 if fresh else 1.0))
-                painter.drawPolyline(points)
+                if stereo:
+                    # A large step between samples is a beam jump. Leave that part blank.
+                    steps = np.diff(samples, axis=0, append=samples[-1:])
+                    connect = np.hypot(steps[:, 0], steps[:, 1]) < .24 * scale
+                    if not connect.all():
+                        painter.drawPath(arrayToQPath(x, y, connect=connect, finiteCheck=False))
+                        isolated = ~(np.r_[False, connect[:-1]] | np.r_[connect[:-1], False])
+                        if isolated.any():
+                            painter.drawPoints(arrayToQPolygonF(x[isolated], y[isolated]))
+                        continue
+                painter.drawPolyline(arrayToQPolygonF(x, y))
 
 
 class ContourStudy(QWidget):

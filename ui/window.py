@@ -1068,9 +1068,14 @@ class MainWindow(QMainWindow):
                     self.mode.addItem("Original — DSP unavailable", False)
                 else:
                     self.mode.addItem("Original — DSP pending", False)
-                self.mode.setCurrentIndex(max(0, self.mode.findData(state.processed)))
             self.mode.setEnabled("eq" in caps)
             self.mode.setToolTip(state.backend_error)
+        if (old is None or state.live != old.live or caps != old.capabilities
+                or state.processed != old.processed or state.audition_original != old.audition_original
+                or state.backend_error != old.backend_error):
+            processed = state.processed and not (state.live and state.audition_original)
+            with QSignalBlocker(self.mode):
+                self.mode.setCurrentIndex(max(0, self.mode.findData(processed)))
         if (old is None or info != old.info or caps != old.capabilities
                 or state.processed != old.processed):
             self.spectrum.capabilities(caps, state.processed)

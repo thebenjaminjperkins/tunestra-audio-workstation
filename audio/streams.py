@@ -35,12 +35,12 @@ class AudioBlock:
     eof: bool
     master_gain_db: float | None = None
     audition_original: bool = False
-    matched_playback: np.ndarray | None = None
+    listening_output: np.ndarray | None = None
 
     @property
     def playback(self):
-        if self.matched_playback is not None:
-            return self.matched_playback
+        if self.listening_output is not None:
+            return self.listening_output
         return self.original if self.audition_original else self.output
 
 

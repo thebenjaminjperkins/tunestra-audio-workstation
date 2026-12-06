@@ -172,6 +172,27 @@ class ApplicationTest(unittest.TestCase):
         self.assertEqual(transport.state.info.path, self.path)
         self.assertTrue(self.outputs[-1].closed)
 
+    def test_system_audio_crossfades_original_and_processed_without_reopening_stream(self):
+        transport = self.start(FakeDSP("eq"), with_window=True, with_system_audio=True)
+        self.wait(lambda: transport.state.system_live and self.window.mode.isEnabled())
+        self.play()
+        stream = self.outputs[-1]
+        generation = transport.state.generation
+        for mode, original, old_value, new_value in (
+            ("Original only", True, .125, .25), ("Processed EQ", False, .25, .125),
+        ):
+            self.window.mode.setCurrentText(mode)
+            self.wait(lambda: transport.state.audition_original == original)
+            for _ in range(stream.pipe.queue_blocks + 2):
+                frame = self.pump(BLOCK_FRAMES)
+                if frame[-1, 0] == new_value:
+                    break
+            np.testing.assert_allclose(frame[:192, 0], np.linspace(old_value, new_value, 192), atol=1e-7)
+            np.testing.assert_array_equal(frame[192:], new_value)
+            self.assertEqual(transport.state.generation, generation)
+            self.assertEqual(transport.state.mode, "Playing")
+            self.assertIs(self.outputs[-1], stream)
+
     def test_failed_system_audio_selection_restores_file_selector(self):
         transport = self.start(with_window=True, with_system_audio=True, system_audio_fails=True)
         self.wait(lambda: "Test capture unavailable" in self.window.backend.full_text)
@@ -784,6 +805,8 @@ class ApplicationTest(unittest.TestCase):
         self.assertEqual(panel.mode.findText("Contour Study"), -1)
         panel.mode.setCurrentText("Phosphor Scope")
         self.wait(lambda: panel.scope.channels == 2 and panel.is_scope)
+        self.assertTrue(panel.scope_trails.isVisible())
+        self.assertFalse(panel.scope.trails)
         self.play()
         self.pump(BLOCK_FRAMES)
         self.wait(lambda: bool(panel.scope.traces))
@@ -798,6 +821,8 @@ class ApplicationTest(unittest.TestCase):
         panel.freeze.setChecked(False)
         self.assertIs(panel.scope.traces[-1], panel.result.scope)
         self.assertFalse(panel.scope.grab().isNull())
+        panel.scope_trails.click()
+        self.assertTrue(panel.scope.trails)
 
         mono = self.path.with_name("mono.wav")
         sf.write(mono, self.dry[:, 0], 48_000, subtype="FLOAT")
@@ -901,9 +926,11 @@ class ApplicationTest(unittest.TestCase):
             self.assertEqual(preview.y(), spectrum.visualizer_pane.y())
             self.assertEqual(preview.height(), spectrum.visualizer_pane.height())
             self.assertLess(preview.width(), spectrum.screen.width() / 3)
+            expected_width = max(180, min(spectrum.screen.width() * 29 // 100, spectrum.screen.height()))
+            self.assertEqual(preview.width(), expected_width)
             widths.append(preview.width())
         self.assertLess(widths[0], widths[1])
-        self.assertEqual(widths[0], widths[2])
+        self.assertLess(widths[2], widths[1])
 
         for key, palette in theme.PALETTES.items():
             window.palette_actions[key].trigger()
@@ -920,14 +947,12 @@ class ApplicationTest(unittest.TestCase):
         self.wait(lambda: crt._sweep_timer.isActive())
         QTest.qWait(100)
         first = panel.screen.grab().toImage()
-        raster_key = crt._screen.cacheKey()
         QTest.qWait(160)
         next_frame = panel.screen.grab().toImage()
         for pane in (panel.visualizer_pane, panel.response_preview):
             x = round(pane.geometry().center().x() * first.devicePixelRatio())
             self.assertNotEqual(first.copy(x, 0, 1, first.height()),
                                 next_frame.copy(x, 0, 1, next_frame.height()))
-        self.assertEqual(raster_key, crt._screen.cacheKey())
         panel.freeze.setChecked(True)
         self.assertFalse(crt._sweep_timer.isActive())
         frozen = panel.screen.grab().toImage()
