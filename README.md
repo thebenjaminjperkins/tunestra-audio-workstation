@@ -4,17 +4,31 @@ DSP Equalizer is a native Qt Widgets application for playing local mono and ster
 
 ## Install and run
 
-From the repository directory, create a Python virtual environment and install the dependencies. On Linux, install your distribution’s PortAudio runtime for device playback.
+Use a 64-bit Python installation. Python 3.11 is a good starting point. Run the commands for your platform from the repository directory. Create a fresh virtual environment on each platform. If you share a checkout between Windows and Linux, use a different environment directory for each.
+
+### Windows (PowerShell)
+
+Use x64 Python on Windows. The `sounddevice` wheel includes PortAudio, and `requirements.txt` installs the Windows capture and mixer bindings. [sounddevice installation guide](https://python-sounddevice.readthedocs.io/en/latest/installation.html)
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe main.py
+```
+
+### Linux
+
+Install your distribution’s Python virtual environment support and PortAudio runtime. On Debian or Ubuntu, use `sudo apt install python3-venv libportaudio2`. If Qt reports a missing `xcb` dependency on X11, check the Qt Linux requirements. [Qt for Linux requirements](https://doc.qt.io/qtforpython-6/overviews/qtdoc-linux-requirements.html)
 
 ```sh
-python -m venv .venv
+python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python main.py
 ```
 
-On Windows PowerShell, use `.\.venv\Scripts\python.exe` in place of `.venv/bin/python`.
+File playback, microphone capture, WAV export, and system audio are available on Windows and Linux. DSP Equalizer opens with **System audio** when the platform backend is available and falls back to **File** otherwise.
 
-If the status bar says `No module named 'scipy'`, install the dependencies with the command above and restart the app using that same interpreter. The app loads the DSP backend at startup.
+If the status bar reports a missing Python module such as `scipy`, rerun the install command and launch the app using the same virtual environment interpreter.
 
 ## Play a file
 
@@ -23,6 +37,18 @@ If the status bar says `No module named 'scipy'`, install the dependencies with 
 3. Use **Play**, **Pause**, **Stop**, and the seek slider to navigate. Press **Ctrl+O** to open a file or **Ctrl+Space** to play or pause.
 
 The bundled DSP backend supports live EQ and bypass. Select **Original only** to play at the file’s level. Changing the playback signal pauses a file at the current position.
+
+## Play system audio on Windows
+
+On Windows 11, you can compare the original and filtered sound from a playing app on the same headphones or speakers.
+
+1. Start audio in Spotify, a browser, or another app and choose **System audio** under **Source**.
+2. Select the app under **Playing app** and your headphones or speakers under **Output**. Click **Refresh** if the app is missing, then click **Connect and Play**.
+3. Switch between **Original only** and **Processed EQ** while it plays. The **A–B** controls offer the same comparison with optional level matching.
+
+While connected, DSP Equalizer lowers the selected app’s direct Windows mixer level by 80 dB and compensates for it in the captured signal. **Disconnect**, **Pause**, **Stop**, switching sources, and closing DSP Equalizer restore its previous level. Changing the selected app’s mixer level during the session ends the connection so your new level takes effect. Windows shared-mode audio converts the playback format to match the output device. [Microsoft per-process loopback sample](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/)
+
+On earlier Windows builds with endpoint loopback, **System audio** displays **Capture from** and **Start Capture**. Choose a playback device and **Analysis only** to view the mix, or choose a separate **Output** to hear processed audio and use the same A/B controls.
 
 ## Play system audio on Linux
 
@@ -86,8 +112,16 @@ The app preserves a file’s sample rate and channel count throughout playback a
 
 ## Test
 
+Windows (PowerShell)
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -v
+```
+
+Linux
+
 ```sh
-python -m unittest discover -v
+.venv/bin/python -m unittest discover -v
 ```
 
 The suite uses Qt offscreen, temporary audio files, a manually clocked device, and test-only DSP records. Physical playback requires testing on a machine with a compatible device. DSP correctness is verified separately by the student.

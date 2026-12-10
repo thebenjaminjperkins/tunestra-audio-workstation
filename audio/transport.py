@@ -15,7 +15,7 @@ from audio.sources import FileSource, SourceInfo, TestSignalSource
 from audio.streams import (
     BLOCK_FRAMES, AudioBlock, Consumed, PlaybackPipe, Stamp, file_queue_blocks, list_devices, open_output,
 )
-from audio.system_audio import IO_TIMEOUT, PipeWireSystemAudio
+from audio.system_audio import IO_TIMEOUT, system_audio_backend
 from contracts import (
     DSPProcessingError, DSPValidationError, EngineSnapshot, EqualizerSettings, MusicSpectrumConfig,
 )
@@ -41,10 +41,13 @@ class State:
     error: bool = False
     exporting: bool = False
     system_audio_reason: str = ""
-    live_outputs: tuple[tuple[str, str], ...] = ()
-    live_device: str | None = None
-    live_apps: tuple[tuple[str, str], ...] = ()
-    live_app: str | None = None
+    live_outputs: tuple[tuple[str | int | None, str], ...] = ()
+    live_device: str | int | None = None
+    live_inputs: tuple[tuple[int, str], ...] = ()
+    live_input: int | None = None
+    live_requires_app: bool = False
+    live_apps: tuple[tuple[str | int, str], ...] = ()
+    live_app: str | int | None = None
     microphone: bool = False
     input_devices: tuple[tuple[int, str], ...] = ()
     input_device: int | None = None
@@ -63,6 +66,15 @@ class State:
         return self.live and not self.microphone
 
     @property
+    def system_loopback(self) -> bool:
+        return self.system_live and self.live_input is not None
+
+    @property
+    def capture_only(self) -> bool:
+        return (self.microphone and not self.monitor
+                or self.system_loopback and self.live_device is None)
+
+    @property
     def running(self) -> bool:
         return self.mode in ("Playing", "Buffering")
 
@@ -77,7 +89,7 @@ class Transport:
         self.device_provider = device_provider
         self.input_provider = input_provider
         self.microphone_factory = microphone_factory
-        self.system_audio = PipeWireSystemAudio() if system_audio is None else system_audio
+        self.system_audio = system_audio_backend() if system_audio is None else system_audio
         self.state = State()
         self.commands = SimpleQueue()
         if prefer_system_audio:
@@ -261,12 +273,28 @@ class Transport:
         except Exception as exc:
             self._publish(message=f"Could not open system audio. {exc}", error=True)
             return
-        self._replace_source(replacement, live_outputs=replacement.outputs,
-                             live_device=replacement.default_output)
-        self._cmd_live_apps()
+        self._replace_system_audio(replacement)
+
+    def _replace_system_audio(self, source):
+        self._replace_source(source, live_outputs=source.outputs, live_device=source.default_output,
+                             live_inputs=source.inputs, live_input=source.input_device,
+                             live_requires_app=getattr(source, "requires_app", False))
+        if not self.state.system_loopback:
+            self._cmd_live_apps()
+
+    def _cmd_live_input(self, device):
+        state = self.state
+        if not state.system_loopback or device == state.live_input or device not in dict(state.live_inputs):
+            return
+        try:
+            replacement = self.system_audio.open(device)
+        except Exception as exc:
+            self._publish(message=f"Could not select Windows capture device. {exc}", error=True)
+            return
+        self._replace_system_audio(replacement)
 
     def _cmd_live_apps(self):
-        if self.state.system_live and not self.state.running:
+        if self.state.system_live and not self.state.system_loopback and not self.state.running:
             try:
                 apps = self.source.applications()
             except OSError as exc:
@@ -288,8 +316,9 @@ class Transport:
         self._cmd_play()
 
     def _disconnect_app(self):
-        self.source.disconnect_app()
-        self._publish(live_app=None)
+        if not self.state.system_loopback:
+            self.source.disconnect_app()
+            self._publish(live_app=None)
 
     def _cmd_disconnect_app(self):
         if self.state.system_live:
@@ -339,8 +368,8 @@ class Transport:
         replacement = TestSignalSource(kind)
         self._replace_source(replacement)
 
-    def _replace_source(self, replacement, *, live_outputs=(), live_device=None,
-                        microphone=False, input_devices=(), input_device=None):
+    def _replace_source(self, replacement, *, live_outputs=(), live_device=None, live_inputs=(), live_input=None,
+                        live_requires_app=False, microphone=False, input_devices=(), input_device=None):
         old, self.source = self.source, replacement
         self.engine = None
         try:
@@ -349,6 +378,8 @@ class Transport:
                              audible_revision=0, error=False, message="", loop=None,
                              audition_original=False, live_apps=(), live_app=None,
                              live_outputs=live_outputs, live_device=live_device,
+                             live_inputs=live_inputs, live_input=live_input,
+                             live_requires_app=live_requires_app,
                              microphone=microphone, input_devices=input_devices, input_device=input_device,
                              monitor=False)
         finally:
@@ -406,6 +437,8 @@ class Transport:
     def _cmd_play(self):
         if self.source is None or self.state.running:
             return
+        if self.state.live_requires_app and self.state.live_app is None:
+            return
         loop = self.state.loop
         if loop and not loop[0] <= self.state.position < loop[1]:
             self._reposition(loop[0], mode="Stopped")
@@ -430,7 +463,7 @@ class Transport:
         if self.state.live:
             self.source.start()
             self._live_deadline = monotonic() + IO_TIMEOUT
-            self._publish(mode="Playing" if self.state.microphone and not self.state.monitor else "Buffering")
+            self._publish(mode="Playing" if self.state.capture_only else "Buffering")
             return
         self._produce()
         if self.stream is None:
@@ -441,21 +474,26 @@ class Transport:
     def _buffer_live(self):
         self._produce()
         if len(self.pipe.queue) >= self.pipe.queue_blocks:
-            if self.state.microphone:
-                try:
+            try:
+                if self.state.microphone:
                     self.stream = self.stream_factory(self.state.info, self.state.device, self.pipe)
-                    self.stream.start()
-                except Exception as exc:
-                    self._close_stream()
-                    self._publish(mode="Playing", monitor=False, message=f"Monitoring unavailable. {exc}", error=True)
-                    return
-            else:
-                self.stream = self.source.open_output(self.state.live_device, self.pipe)
+                else:
+                    self.stream = self.source.open_output(self.state.live_device, self.pipe)
                 self.stream.start()
+            except Exception as exc:
+                if not (self.state.microphone or self.state.system_loopback):
+                    raise
+                self._close_stream()
+                capture_only = {"monitor": False} if self.state.microphone else {"live_device": None}
+                self._publish(mode="Playing", message=f"Monitoring unavailable. {exc}", error=True,
+                              **capture_only)
+                return
             self._publish(mode="Playing")
-        elif monotonic() >= self._live_deadline:
+        elif not self.state.system_loopback and monotonic() >= self._live_deadline:
             if self.state.microphone:
                 raise OSError("No samples arrived from the microphone. Check the input device and retry.")
+            if self.state.live_requires_app:
+                raise OSError("No audio arrived from the selected app. Start playback and reconnect.")
             raise OSError(f"No live audio arrived. Route a playing app to {self.state.info.name}.")
 
     def _cmd_pause(self):
@@ -706,7 +744,7 @@ class Transport:
                     and inspection.revision == state.snapshot.revision):
                 raise DSPProcessingError(inspection.error)
         if self.state.live:
-            if self.state.microphone and not self.state.monitor:
+            if self.state.capture_only:
                 self._produce()
                 while self.pipe.queue:
                     block = self.pipe.queue.popleft()
@@ -716,6 +754,10 @@ class Transport:
             if self.pipe.underrun or not self.stream.active:
                 if self.state.microphone:
                     self._cmd_microphone_monitor(False)
+                    self._publish(message="Monitoring stopped. Capture continues without output.", error=True)
+                    return
+                if self.state.system_loopback:
+                    self._cmd_live_device(None)
                     self._publish(message="Monitoring stopped. Capture continues without output.", error=True)
                     return
                 raise OSError(getattr(self.stream, "error", "")

@@ -68,7 +68,7 @@ class PlaybackPipe:
         self.underrun = False
         self.underrun_reason = ""
 
-    def fill(self, outdata, frames, delay, underflow):
+    def fill(self, outdata, frames, delay, underflow, *, allow_silence=False):
         """Copy audio and publish notices. Return true once EOF is submitted."""
         if underflow and not (self.input_done and not self.queue and self.current is None):
             if not self.underrun:
@@ -87,8 +87,9 @@ class PlaybackPipe:
                     outdata[written:].fill(0)
                     if self.input_done:
                         return True
-                    self.underrun_reason = "playback queue ran dry"
-                    self.underrun = True
+                    if not allow_silence:
+                        self.underrun_reason = "playback queue ran dry"
+                        self.underrun = True
                     return False
                 self.offset = 0
             block = self.current
@@ -123,16 +124,16 @@ def list_devices():
     )
 
 
-def open_output(info, device, pipe):
+def open_output(info, device, pipe, *, extra_settings=None, allow_silence=False):
     import sounddevice as sd
 
     try:
         sd.check_output_settings(device=device, channels=info.channels, dtype="float32",
-                                 samplerate=info.sample_rate)
+                                 samplerate=info.sample_rate, extra_settings=extra_settings)
 
         def callback(outdata, frames, timing, status):
             done = pipe.fill(outdata, frames, timing.outputBufferDacTime - timing.currentTime,
-                             status.output_underflow)
+                             not allow_silence and status.output_underflow, allow_silence=allow_silence)
             if done:
                 raise sd.CallbackStop
 
@@ -141,7 +142,8 @@ def open_output(info, device, pipe):
         # Live monitoring keeps its fixed period and usual device latency.
         return sd.OutputStream(device=device, channels=info.channels, dtype="float32",
                                samplerate=info.sample_rate, blocksize=BLOCK_FRAMES if info.live else 0,
-                               latency="high" if pipe.recovery else None, callback=callback)
+                               latency="high" if pipe.recovery else None, extra_settings=extra_settings,
+                               callback=callback)
     except (ValueError, sd.PortAudioError) as exc:
         raise RuntimeError(
             f"Output cannot open at {info.sample_rate:,} Hz, {info.channels} channel(s). "

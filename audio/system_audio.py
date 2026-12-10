@@ -1,5 +1,5 @@
 # AI-generated system audio backend.
-"""System-audio routing, capture, and output for Linux PipeWire."""
+"""System-audio backend selection and Linux PipeWire routing."""
 
 from collections import deque
 from dataclasses import dataclass
@@ -24,6 +24,14 @@ CHANNELS = 2
 LATENCY_MS = 30
 BUFFER_BLOCKS = 12
 IO_TIMEOUT = 4
+
+
+def system_audio_backend():
+    if sys.platform == "win32":
+        from audio.windows_audio import WasapiSystemAudio
+
+        return WasapiSystemAudio()
+    return PipeWireSystemAudio()
 
 
 def _pactl(*args):
@@ -100,7 +108,7 @@ class PipeWireSystemAudio:
     @staticmethod
     def unavailable_reason():
         if not sys.platform.startswith("linux"):
-            return "System audio currently requires Linux with PipeWire."
+            return "System audio requires Windows WASAPI or Linux with PipeWire."
         if not (which("pactl") and which("pw-cat")):
             return "Install pactl and pw-cat to enable PipeWire system audio."
         return ""
@@ -136,6 +144,9 @@ class PipeWireSystemAudio:
 
 
 class LiveCapture:
+    inputs = ()
+    input_device = None
+
     def __init__(self, target, module, outputs, default):
         self.info = SourceInfo(None, RATE, CHANNELS, None, CAPTURE_LABEL)
         self.target = target

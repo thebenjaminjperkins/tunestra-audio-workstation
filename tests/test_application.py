@@ -7,7 +7,7 @@ from time import monotonic, sleep
 from types import SimpleNamespace
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -21,6 +21,8 @@ import soundfile as sf
 from audio.streams import BLOCK_FRAMES
 from audio.system_audio import LiveCapture
 from audio.transport import Transport
+from audio.windows_app_audio import DIRECT_GAIN, WindowsAppCapture, _SessionLevels
+from audio.windows_audio import WasapiCapture
 from contracts import BandSettings, DSPProcessingError, EqualizerSettings, SpectrumConfig
 from dsp_adapter import Backend
 from tests.fakes import FakeDSP, FakeMicrophone, FakeOutput, FakeSystemAudio
@@ -38,7 +40,7 @@ class ApplicationTest(unittest.TestCase):
     def setUp(self):
         self.folder = TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
-        self.path = Path(self.folder.name) / "stereo.wav"
+        self.path = Path(self.folder.name).resolve() / "stereo.wav"
         self.dry = np.repeat([[index / 16, -index / 16] for index in range(1, 9)],
                              BLOCK_FRAMES, axis=0)[:7 * BLOCK_FRAMES + 55]
         sf.write(self.path, self.dry, 48_000, subtype="FLOAT")
@@ -53,13 +55,15 @@ class ApplicationTest(unittest.TestCase):
             sleep(0.005)
 
     def start(self, fake=None, *, with_window=False, with_device=True, with_system_audio=False,
-              system_audio_fails=False, discover_backend=False, preset_settings=None, with_microphone=False):
+              system_audio_fails=False, discover_backend=False, preset_settings=None, with_microphone=False,
+              with_loopback=False):
         def output(info, device, pipe):
             stream = FakeOutput(info, device, pipe)
             self.outputs.append(stream)
             return stream
 
-        self.system_audio = FakeSystemAudio(output if with_system_audio else None, fail=system_audio_fails)
+        self.system_audio = FakeSystemAudio(output if with_system_audio or with_loopback else None,
+                                           fail=system_audio_fails, loopback=with_loopback)
         backend = None if discover_backend else Backend(fake)
         self.transport = Transport(backend, stream_factory=output, system_audio=self.system_audio,
                                    device_provider=lambda: ((4, "Test Stereo"),) if with_device else (),
@@ -192,6 +196,115 @@ class ApplicationTest(unittest.TestCase):
             self.assertEqual(transport.state.generation, generation)
             self.assertEqual(transport.state.mode, "Playing")
             self.assertIs(self.outputs[-1], stream)
+
+    def test_loopback_uses_analysis_by_default_and_can_monitor_a_separate_output(self):
+        fake = FakeDSP("eq")
+        transport = self.start(fake, with_window=True, with_loopback=True)
+        window = self.window
+        self.wait(lambda: window.loopback_controls.isVisible() and window.output.currentText() == "Analysis only")
+        self.assertFalse(window.live_controls.isVisible())
+        self.assertEqual(window.loopback_input.currentText(), "Speakers")
+        window.play.click()
+        self.wait(lambda: transport.state.position >= BLOCK_FRAMES)
+        self.assertFalse(self.outputs)
+        np.testing.assert_array_equal(fake.engines[-1].blocks[0], .25)
+
+        window.output.setCurrentText("Headphones")
+        self.wait(lambda: transport.state.mode == "Playing" and bool(self.outputs))
+        self.assertEqual(self.outputs[-1].device, 11)
+        np.testing.assert_array_equal(self.pump(BLOCK_FRAMES), .125)
+
+        previous = self.system_audio.sources[-1]
+        window.loopback_input.setCurrentText("Headphones")
+        self.wait(lambda: transport.state.live_input == 21 and window.output.currentText() == "Analysis only")
+        self.assertTrue(previous.closed)
+        self.assertTrue(self.outputs[-1].closed)
+        self.assertEqual(window.output.findText("Headphones"), -1)
+        self.assertEqual(transport.state.mode, "Stopped")
+
+        window.output.setCurrentText("Speakers")
+        self.wait(lambda: transport.state.live_device == 10)
+        self.play()
+        monitor = self.outputs[-1]
+        monitor.active = False
+        self.wait(lambda: transport.state.capture_only and transport.state.position >= BLOCK_FRAMES
+                  and window.output.currentText() == "Analysis only")
+        self.assertTrue(monitor.closed)
+
+    def test_wasapi_excludes_matching_render_endpoints_and_keeps_capture_format(self):
+        api = SimpleNamespace(paWASAPI=13, paInputOverflow=2, paContinue=0)
+        audio = Mock()
+        audio.get_host_api_info_by_type.return_value = {"defaultOutputDevice": 11}
+        audio.get_device_info_generator_by_host_api.return_value = (
+            {"index": 10, "name": "Speakers USB", "maxOutputChannels": 2, "isLoopbackDevice": False},
+            {"index": 11, "name": "Speakers", "maxOutputChannels": 6, "isLoopbackDevice": False},
+            {"index": 12, "name": "Speakers", "maxOutputChannels": 2, "isLoopbackDevice": False},
+        )
+        audio.get_loopback_device_info_generator.return_value = (
+            {"index": 20, "name": "Speakers USB [Loopback]", "maxInputChannels": 2, "defaultSampleRate": 48_000},
+            {"index": 21, "name": "Speakers [Loopback]", "maxInputChannels": 6, "defaultSampleRate": 44_100},
+        )
+        source = WasapiCapture(api, audio, None)
+        self.addCleanup(source.close)
+        self.assertEqual(source.input_device, 21)
+        self.assertEqual(source.outputs, ((None, "Analysis only"), (10, "Speakers USB")))
+        with self.assertRaises(OSError):
+            source.open_output(12, None)
+        native = np.arange(12, dtype=np.float32).reshape(2, 6)
+        source._receive(native.tobytes(), len(native), None, 0)
+        samples = source.read(BLOCK_FRAMES)
+        np.testing.assert_array_equal(samples, native[:, :2])
+        self.assertEqual(source.info.sample_rate, 44_100)
+        self.assertEqual(samples.dtype, np.float64)
+        self.assertFalse(samples.flags.writeable)
+
+    def test_windows_app_playback_enables_rate_conversion_for_wasapi_output(self):
+        sd = Mock()
+        sd.query_hostapis.return_value = (
+            {"name": "MME", "devices": [0], "default_output_device": 0},
+            {"name": "Windows WASAPI", "devices": [1], "default_output_device": 1},
+        )
+        sd.query_devices.return_value = (
+            {"name": "MME Headphones", "max_output_channels": 2},
+            {"name": "Headphones", "max_output_channels": 2, "default_samplerate": 44_100},
+        )
+        with patch.dict("sys.modules", {"sounddevice": sd, "capture_system_or_process_audio": Mock()}):
+            source = WindowsAppCapture()
+            self.assertEqual(source.outputs, ((1, "Headphones"),))
+            source.open_output(source.default_output, Mock(recovery=False))
+        sd.WasapiSettings.assert_called_once_with(auto_convert=True)
+        sd.check_output_settings.assert_called_once_with(device=1, channels=2, dtype="float32",
+                                                        samplerate=48_000, extra_settings=sd.WasapiSettings.return_value)
+        self.assertEqual(sd.OutputStream.call_args.kwargs["extra_settings"], sd.WasapiSettings.return_value)
+
+    def test_windows_session_levels_restore_only_levels_that_this_connection_changed(self):
+        def session(pid, identifier, instance, initial):
+            volume = Mock()
+            volume.GetMasterVolume.return_value = initial
+            volume.SetMasterVolume.side_effect = lambda level, _: setattr(volume.GetMasterVolume, "return_value", level)
+            return SimpleNamespace(ProcessId=pid, Identifier=identifier, InstanceIdentifier=instance,
+                                   SimpleAudioVolume=volume)
+
+        original = session(1, "app", "first", .6)
+        child = session(2, "child", "child", .8)
+        unrelated = session(3, "unrelated", "unrelated", .4)
+        process = SimpleNamespace(pid=1, children=lambda recursive: [SimpleNamespace(pid=2)])
+        with patch("audio.windows_app_audio._sessions", return_value=[original, child, unrelated]) as sessions:
+            levels = _SessionLevels()
+            self.assertTrue(levels.update(process))
+            self.assertAlmostEqual(original.SimpleAudioVolume.GetMasterVolume(), .6 * DIRECT_GAIN)
+            self.assertAlmostEqual(child.SimpleAudioVolume.GetMasterVolume(), .8 * DIRECT_GAIN)
+            replacement = session(1, "app", "replacement", .6 * DIRECT_GAIN)
+            sessions.return_value = [replacement, child, unrelated]
+            self.assertTrue(levels.update(process))
+            child.SimpleAudioVolume.GetMasterVolume.return_value = .35
+            with self.assertRaisesRegex(OSError, "mixer level changed"):
+                levels.update(process)
+            levels.restore()
+        self.assertEqual(original.SimpleAudioVolume.GetMasterVolume(), .6)
+        self.assertEqual(replacement.SimpleAudioVolume.GetMasterVolume(), .6)
+        self.assertEqual(child.SimpleAudioVolume.GetMasterVolume(), .35)
+        unrelated.SimpleAudioVolume.SetMasterVolume.assert_not_called()
 
     def test_failed_system_audio_selection_restores_file_selector(self):
         transport = self.start(with_window=True, with_system_audio=True, system_audio_fails=True)
@@ -711,6 +824,7 @@ class ApplicationTest(unittest.TestCase):
         self.load()
         window = self.window
         panel = window.spectrum
+        window.resize(1920, 1080)
         panel.mode.setCurrentText("Music Bars")
         window.palette_actions["retro_crt"].trigger()
         self.assertIs(window.palette_spec, theme.RETRO_CRT)
@@ -894,7 +1008,7 @@ class ApplicationTest(unittest.TestCase):
         spectrum = self.window.spectrum
         preview = spectrum.response_preview
         self.assertFalse(preview.isVisible())
-        self.wait(lambda: preview.status.text() == "Includes master gain")
+        self.wait(lambda: preview.status.full_text == "Includes master gain")
         full_width = spectrum.visualizer_pane.width()
         spectrum.response_toggle.click()
         self.wait(lambda: preview.isVisible() and spectrum.visualizer_pane.width() < full_width)
@@ -905,14 +1019,14 @@ class ApplicationTest(unittest.TestCase):
         self.window.gains["mid"].spin.setValue(8)
         self.wait(lambda: preview.curve.yData is not None and max(preview.curve.yData) > 1.9)
         self.window.bypass.click()
-        self.wait(lambda: preview.status.text() == "Bypassed · master only")
+        self.wait(lambda: preview.status.full_text == "Bypassed · master only")
         np.testing.assert_allclose(preview.curve.yData, -6)
 
         self.transport.send("audition", True)
-        self.wait(lambda: preview.status.text() == "Original signal")
+        self.wait(lambda: preview.status.full_text == "Original signal")
         np.testing.assert_allclose(preview.curve.yData, 0)
         self.transport.send("audition", False)
-        self.wait(lambda: preview.status.text() == "Bypassed · master only")
+        self.wait(lambda: preview.status.full_text == "Bypassed · master only")
         np.testing.assert_allclose(preview.curve.yData, -6)
 
         spectrum.response_toggle.click()
@@ -1380,13 +1494,13 @@ class ApplicationTest(unittest.TestCase):
         self.assertEqual(master.height(), strip.height())
         wide_controls = (fader.slider.height(), frequency.value_dial.width(), fader.spin.width())
 
-        window.resize(960, 720)
+        window.resize(1120, 720)
         self.wait(lambda: frequency.readout.x() == frequency.knobs.x()
                   and strip.horizontalScrollBar().maximum() == 0)
         compact_controls = (fader.slider.height(), frequency.value_dial.width(), fader.spin.width())
         self.assertTrue(all(wide > compact for wide, compact in zip(wide_controls, compact_controls)))
         self.assertLess(strip.height(), 240)
-        window.resize(1920, 1080)
+        window.resize(2400, 1080)
         window._apply_bands(window._bands + tuple(BandSettings(0, hz, 1) for hz in (80, 480, 2800, 7800)))
         self.wait(window.faders[-1].isVisible)
         self.assertEqual(strip.horizontalScrollBar().maximum(), 0)

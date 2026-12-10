@@ -1,5 +1,33 @@
+# Python
 __pycache__/
 *.py[cod]
+
+# Virtual environments
 .venv/
+venv/
+
+# Development tools
+.vscode/
+.idea/
+
+# Operating systems
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Testing and build artifacts
 .pytest_cache/
-/work/eq-filter-responses.html
+.coverage
+build/
+dist/
+*.egg-info/
+
+# Temporary files
+*.tmp
+*.log
+
+# Local secrets
+.env
+.env.local
+
+/work/

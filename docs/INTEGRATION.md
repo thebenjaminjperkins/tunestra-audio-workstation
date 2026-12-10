@@ -38,6 +38,10 @@ Starting live playback prefills the existing bounded output queue. Pause, Stop, 
 
 The app picker groups playback streams by application identity. It moves only the selected application's streams and follows replacement streams on a routing thread. Disconnecting restores streams still assigned to our capture sink to their original outputs when available. Changing the listening output restarts capture without releasing the application's route.
 
+The [Windows process loopback backend](../audio/windows_app_audio.py) supplies 48 kHz stereo blocks for the selected app’s process tree. Both A/B signals use the same WASAPI output stream and the transport’s existing crossfade. A helper process temporarily lowers only the selected app’s render session levels. It restores levels it still owns when capture stops or the controlling process exits. Capture undoes that attenuation before delivering frames to DSP and rejects packets above the expected level.
+
+On older Windows builds, the [WASAPI endpoint backend](../audio/windows_audio.py) captures the playback mix at its native sample rate and uses the first two channels for multichannel devices. **Analysis only** consumes processed blocks without opening an output stream. Monitoring uses a distinct endpoint and the bounded playback queue. If the endpoint rejects the capture format, analysis continues without output.
+
 ## Music and master comparison
 
 The worker passes `MusicSpectrumConfig` with a periodic Hann window, 12 bands per octave, and a −120 dB floor. The defaults are 8192 frames and a 150 ms time constant. With `configurable_music`, users can choose larger FFT windows and different time constants. The analyzer normalizes FFT power for the window, sums it into bands centered relative to 1 kHz, and splits any bin crossed by a band edge by frequency coverage. It smooths linear band power before converting to decibels relative to a full-scale sine’s mean-square power of 0.5. The result uses `summed_band_power_db_re_full_scale_sine` scaling. The graph has fixed −120 to +12 dB limits and a logarithmic 20 Hz to 20 kHz view capped at Nyquist.

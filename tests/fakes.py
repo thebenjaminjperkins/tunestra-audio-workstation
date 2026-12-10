@@ -165,18 +165,22 @@ class FakeOutput:
 
 
 class FakeSystemAudio:
-    def __init__(self, output_factory=None, *, fail=False):
+    def __init__(self, output_factory=None, *, fail=False, loopback=False):
         self.output_factory = output_factory
         self.fail = fail
+        self.loopback = loopback
         self.sources = []
 
     def unavailable_reason(self):
         return "" if self.output_factory else "System audio is unavailable in this test."
 
-    def open(self):
+    def open(self, device=None):
         if self.fail or not self.output_factory:
             raise OSError("Test capture unavailable.")
-        source = FakeLiveSource(self.output_factory)
+        if self.loopback:
+            source = FakeLoopbackSource(self.output_factory, device)
+        else:
+            source = FakeLiveSource(self.output_factory)
         self.sources.append(source)
         return source
 
@@ -208,6 +212,9 @@ class FakeMicrophone:
 
 
 class FakeLiveSource:
+    inputs = ()
+    input_device = None
+
     info = SourceInfo(None, 48_000, 2, None, "DSP Equalizer Capture")
     outputs = (("speakers", "Speakers"), ("headphones", "Headphones"))
     default_output = "speakers"
@@ -248,4 +255,19 @@ class FakeLiveSource:
     def close(self):
         self.stop()
         self.disconnect_app()
+        self.closed = True
+
+
+class FakeLoopbackSource(FakeLiveSource):
+    inputs = ((20, "Speakers"), (21, "Headphones"))
+    default_output = None
+
+    def __init__(self, output_factory, device):
+        super().__init__(output_factory)
+        self.input_device = 20 if device is None else device
+        output = (11, "Headphones") if self.input_device == 20 else (10, "Speakers")
+        self.outputs = ((None, "Analysis only"), output)
+
+    def close(self):
+        self.stop()
         self.closed = True
